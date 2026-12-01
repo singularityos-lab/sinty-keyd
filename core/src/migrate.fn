@@ -1,0 +1,730 @@
+package sinty.key
+
+import gojson
+import linux
+import std.bytes
+import std.text
+import texts
+
+// Names the journal a move keeps in the destination.
+fn MoveJournal() String {
+    ".sinty-move"
+}
+
+fn partSuffix() String {
+    ".sinty-part"
+}
+
+// Names the phase of a move whose copy is under way.
+fn CopyingPhase() String {
+    "copying"
+}
+
+// Names the phase of a move whose copy was checked.
+fn VerifiedPhase() String {
+    "verified"
+}
+
+// Hears how far a copy or a check has gone, in bytes.
+contract Progress {
+    // Takes the bytes done and the bytes in all.
+    fn Step(&self, done i64, total i64) void
+}
+
+// Hears nothing.
+struct NoProgress implements Progress {
+    // Holds nothing.
+    Quiet bool
+
+    // Ignores a step.
+    fn Step(&self, done i64, total i64) void {}
+}
+
+// Makes a progress that ignores every step.
+fn Silent() NoProgress {
+    NoProgress { Quiet = true }
+}
+
+// The owner a copy gives its files.
+struct Owner {
+    // Holds the user id.
+    User i64
+    // Holds the group id.
+    Group i64
+}
+
+// Tells why a move failed.
+enum MoveError {
+    // The copy does not match the original, and where.
+    Changed(detail String)
+    // Anything else, in the words of the Go original.
+    Failed(reason String)
+}
+
+// Says what went wrong, as the Go original says it.
+fn DescribeMove(error MoveError) String {
+    match error {
+        Changed(detail): "the copy does not match the original" + detail
+        Failed(reason): text.Copy(reason)
+    }
+}
+
+fn skipped(path String) bool {
+    const size = text.ByteLen(path)
+    const suffix = partSuffix()
+    const tail = text.ByteLen(suffix)
+    if path == MoveJournal() || path == ".cache" return true
+    size >= tail && texts.Slice(path, size - tail, size) == suffix
+}
+
+fn rootFailure(operation String, name String, error linux.Error) MoveError {
+    .Failed(PathFailure(operation, name, error))
+}
+
+fn openRootAt(path String) Result<linux.Root, MoveError> {
+    const root = linux.OpenRoot(path) else error {
+        return .Err(.Failed(PathFailure("open", path, error)))
+    }
+    .Ok(root)
+}
+
+fn childPath(parent String, name String) String {
+    if parent == "." return text.Copy(name)
+    parent + "/" + name
+}
+
+fn namesIn(root linux.Root, path String) Result<texts.List, MoveError> {
+    const listed = root.List(path) else error {
+        return .Err(rootFailure("readdir", path, error))
+    }
+    var names = texts.NewList()
+    const parts = texts.Split(listed, 0)
+    var index = 0
+    while index < parts.Len() {
+        if !parts.Is(index, "") {
+            names.Append(text.Copy(parts.At(index)))
+        }
+        index += 1
+    }
+    .Ok(names)
+}
+
+// Lists every path of a tree beneath a root in the order Go's
+// fs.WalkDir visits them, leaving out the journal, the cache and parts.
+fn walkPaths(root linux.Root, directory String, &out texts.List) Result<void, MoveError> {
+    const names = namesIn(root, directory) else error {
+        return .Err(error)
+    }
+    var index = 0
+    while index < names.Len() {
+        const path = childPath(directory, names.At(index))
+        index += 1
+        if skipped(path) continue
+        out.Append(text.Copy(path))
+        const facts = root.Status(path) else error {
+            return .Err(rootFailure("lstat", path, error))
+        }
+        if facts.IsDirectory() {
+            walkPaths(root, path, &out) else error {
+                return .Err(error)
+            }
+        }
+    }
+    .Ok
+}
+
+fn treeOf(root linux.Root) Result<texts.List, MoveError> {
+    var out = texts.NewList()
+    walkPaths(root, ".", &out) else error {
+        return .Err(error)
+    }
+    .Ok(out)
+}
+
+fn wideSize(size u64) i64 {
+    const wide = i64.From(size) else {
+        return 0
+    }
+    wide
+}
+
+fn sizeIn(root linux.Root, paths texts.List) Result<i64, MoveError> {
+    var total i64 = 0
+    var index = 0
+    while index < paths.Len() {
+        const path = paths.At(index)
+        index += 1
+        const facts = root.Status(path) else error {
+            return .Err(rootFailure("lstat", path, error))
+        }
+        if facts.IsRegular() {
+            total += wideSize(facts.Size)
+        }
+    }
+    .Ok(total)
+}
+
+// Counts the bytes of the regular files a move would copy.
+fn MoveSize(source String) Result<i64, MoveError> {
+    const root = openRootAt(source) else error {
+        return .Err(error)
+    }
+    const paths = treeOf(root) else error {
+        root.Close()
+        return .Err(error)
+    }
+    const total = sizeIn(root, paths)
+    root.Close()
+    total
+}
+
+// Reads the phase the journal of a destination holds for a source, or
+// nothing.
+fn MoveState(destination String, source String) String {
+    const data = linux.ReadRange(destination + "/" + MoveJournal(), 0, linux.MaxRange()) else {
+        return ""
+    }
+    const made = gojson.NewDecoder(data) else {
+        return ""
+    }
+    var decoder = made
+    const target = gojson.Top("migrate.journal")
+    var from = ""
+    var phase = ""
+    const root = decoder.Root()
+    match decoder.Object(root, target) {
+        Some(found): {
+            var members = found
+            while members.Next(decoder) {
+                if gojson.Named(members.Key, "source") {
+                    match decoder.Text(members.Value, target) {
+                        Some(read): {
+                            from = read
+                        }
+                        None: {}
+                    }
+                }
+                if gojson.Named(members.Key, "phase") {
+                    match decoder.Text(members.Value, target) {
+                        Some(read): {
+                            phase = read
+                        }
+                        None: {}
+                    }
+                }
+            }
+        }
+        None: {}
+    }
+    match decoder.Finish() {
+        Ok: {}
+        Err(problem): {
+            return ""
+        }
+    }
+    if from != source return ""
+    phase
+}
+
+fn journalText(source String, phase String) String {
+    var writer = gojson.NewWriter()
+    writer.Open()
+    writer.Key("source")
+    writer.Text(source)
+    writer.Key("phase")
+    writer.Text(phase)
+    writer.Close()
+    const written = writer.Compact() else {
+        return "{}"
+    }
+    written
+}
+
+fn noFollowWrite() i32 {
+    linux.WriteOnlyFlag() | linux.CreateFlag() | linux.TruncateFlag() |
+        linux.NoFollowFlag()
+}
+
+fn syncedClose(descriptor i32, name String) Result<void, MoveError> {
+    match linux.SyncDescriptor(descriptor) {
+        Ok: {}
+        Err(error): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(rootFailure("sync", name, error))
+        }
+    }
+    linux.CloseDescriptor(descriptor)
+    .Ok
+}
+
+fn renameIn(root linux.Root, from String, to String) Result<void, MoveError> {
+    match root.Rename(from, to) {
+        Ok: .Ok
+        Err(error): .Err(.Failed(
+                "renameat " + from + " " + to + ": " +
+                linux.ErrorText(linux.ErrorNumber(error))
+            ))
+    }
+}
+
+// Writes the journal of a move through a part file renamed into place.
+fn markMove(to linux.Root, source String, phase String) Result<void, MoveError> {
+    const part = MoveJournal() + partSuffix()
+    const descriptor = to.Open(part, noFollowWrite(), 384) else error {
+        return .Err(rootFailure("openat", part, error))
+    }
+    const content = bytes.FromText(journalText(source, phase))
+    match writeAll(descriptor, part, content) {
+        Ok: {}
+        Err(reason): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(.Failed(reason))
+        }
+    }
+    syncedClose(descriptor, part) else error {
+        return .Err(error)
+    }
+    renameIn(to, part, MoveJournal())
+}
+
+fn sameTime(first linux.RootEntry, second linux.RootEntry) bool {
+    first.ModifiedSeconds == second.ModifiedSeconds &&
+        first.ModifiedNanoseconds == second.ModifiedNanoseconds
+}
+
+// Copies one tree into another as the Go original's migrate.Copy does.
+struct copier {
+    from linux.Root
+    to linux.Root
+    owner Owner
+    done i64
+    total i64
+
+    fn directory(&self, path String, facts linux.RootEntry) Result<void, MoveError> {
+        self.to.MakeAll(path, 448) else error {
+            return .Err(rootFailure("mkdirat", path, error))
+        }
+        self.to.ChangeOwner(path, self.owner.User, self.owner.Group) else error {
+            return .Err(rootFailure("lchownat", path, error))
+        }
+        match self.to.ChangeMode(path, facts.Permissions()) {
+            Ok: .Ok
+            Err(error): .Err(rootFailure("chmodat", path, error))
+        }
+    }
+
+    fn link(&self, path String) Result<void, MoveError> {
+        const target = self.from.ReadLink(path) else error {
+            return .Err(rootFailure("readlinkat", path, error))
+        }
+        match self.to.ReadLink(path) {
+            Ok(have): {
+                if have == target return .Ok
+            }
+            Err(error): {}
+        }
+        self.to.RemoveAll(path) else error {
+            return .Err(rootFailure("RemoveAll", path, error))
+        }
+        match self.to.SymbolicLink(target, path) {
+            Ok: {}
+            Err(error): {
+                return .Err(.Failed(
+                        "symlinkat " + target + " " + path + ": " +
+                        linux.ErrorText(linux.ErrorNumber(error))
+                    ))
+            }
+        }
+        match self.to.ChangeOwner(path, self.owner.User, self.owner.Group) {
+            Ok: .Ok
+            Err(error): .Err(rootFailure("lchownat", path, error))
+        }
+    }
+
+    fn regular(
+        &self,
+        path String,
+        facts linux.RootEntry,
+        &progress Progress
+    ) Result<void, MoveError> {
+        const size = wideSize(facts.Size)
+        match self.to.Status(path) {
+            Ok(have): {
+                if have.IsRegular() && have.Size == facts.Size && sameTime(have, facts) {
+                    self.done += size
+                    progress.Step(self.done, self.total)
+                    return .Ok
+                }
+            }
+            Err(error): {}
+        }
+        self.file(path, facts, &progress) else error {
+            return .Err(.Failed(path + ": " + DescribeMove(error)))
+        }
+        self.done += size
+        progress.Step(self.done, self.total)
+        .Ok
+    }
+
+    fn file(
+        &self,
+        path String,
+        facts linux.RootEntry,
+        &progress Progress
+    ) Result<void, MoveError> {
+        const readFlags = linux.ReadOnlyFlag() | linux.NoFollowFlag()
+        const input = self.from.Open(path, readFlags, 0) else error {
+            return .Err(rootFailure("openat", path, error))
+        }
+        const result = self.fileFrom(input, path, facts, &progress)
+        linux.CloseDescriptor(input)
+        result
+    }
+
+    fn fileFrom(
+        &self,
+        input i32,
+        path String,
+        facts linux.RootEntry,
+        &progress Progress
+    ) Result<void, MoveError> {
+        const part = path + partSuffix()
+        const output = self.to.Open(part, noFollowWrite(), 384) else error {
+            return .Err(rootFailure("openat", part, error))
+        }
+        match self.pour(input, output, path, part, &progress) {
+            Ok: {}
+            Err(error): {
+                linux.CloseDescriptor(output)
+                return .Err(error)
+            }
+        }
+        syncedClose(output, part) else error {
+            return .Err(error)
+        }
+        self.settle(part, facts) else error {
+            return .Err(error)
+        }
+        renameIn(self.to, part, path)
+    }
+
+    fn pour(
+        &self,
+        input i32,
+        output i32,
+        path String,
+        part String,
+        &progress Progress
+    ) Result<void, MoveError> {
+        var copied i64 = 0
+        while true {
+            const piece = linux.ReadSome(input, 1048576) else error {
+                return .Err(rootFailure("read", path, error))
+            }
+            const length = byteCount(piece)
+            if length == 0 break
+            writeAll(output, part, piece) else reason {
+                return .Err(.Failed(reason))
+            }
+            copied += wideSize(length)
+            progress.Step(self.done + copied, self.total)
+        }
+        .Ok
+    }
+
+    fn settle(&self, part String, facts linux.RootEntry) Result<void, MoveError> {
+        self.to.ChangeOwner(part, self.owner.User, self.owner.Group) else error {
+            return .Err(rootFailure("lchownat", part, error))
+        }
+        self.to.ChangeMode(part, facts.Permissions()) else error {
+            return .Err(rootFailure("chmodat", part, error))
+        }
+        const seconds = facts.ModifiedSeconds
+        const nanoseconds = facts.ModifiedNanoseconds
+        match self.to.SetTimes(part, seconds, nanoseconds) {
+            Ok: .Ok
+            Err(error): .Err(rootFailure("chtimesat", part, error))
+        }
+    }
+
+    fn entry(&self, path String, &progress Progress) Result<void, MoveError> {
+        const facts = self.from.Status(path) else error {
+            return .Err(rootFailure("lstat", path, error))
+        }
+        if facts.IsDirectory() return self.directory(path, facts)
+        if facts.IsLink() return self.link(path)
+        if facts.IsRegular() return self.regular(path, facts, &progress)
+        .Ok
+    }
+}
+
+// Removes the part files a broken copy left in a destination.
+fn sweepParts(to linux.Root) Result<void, MoveError> {
+    var everything = texts.NewList()
+    collectParts(to, ".", &everything)
+    var index = 0
+    while index < everything.Len() {
+        const path = everything.At(index)
+        index += 1
+        to.Remove(path) else error {
+            return .Err(rootFailure("removeat", path, error))
+        }
+    }
+    .Ok
+}
+
+fn collectParts(root linux.Root, directory String, &out texts.List) void {
+    const names = namesIn(root, directory) else {
+        return
+    }
+    var index = 0
+    while index < names.Len() {
+        const path = childPath(directory, names.At(index))
+        index += 1
+        const facts = root.Status(path) else {
+            continue
+        }
+        if facts.IsDirectory() {
+            collectParts(root, path, &out)
+            continue
+        }
+        const journal = MoveJournal() + partSuffix()
+        if path != journal && hasPartSuffix(path) {
+            out.Append(text.Copy(path))
+        }
+    }
+}
+
+fn hasPartSuffix(path String) bool {
+    const size = text.ByteLen(path)
+    const tail = text.ByteLen(partSuffix())
+    size >= tail && texts.Slice(path, size - tail, size) == partSuffix()
+}
+
+// Copies a tree into a destination, as the Go original's migrate.Copy
+// does: the journal marks the copy, finished files are kept, and each
+// file is written to a part file renamed into place.
+fn MoveCopy(
+    source String,
+    destination String,
+    name String,
+    owner Owner,
+    &progress Progress
+) Result<void, MoveError> {
+    const total = MoveSize(source) else error {
+        return .Err(error)
+    }
+    const from = openRootAt(source) else error {
+        return .Err(error)
+    }
+    const to = openRootAt(destination) else error {
+        from.Close()
+        return .Err(error)
+    }
+    const result = copyTree(from, to, name, owner, total, &progress)
+    from.Close()
+    to.Close()
+    result
+}
+
+fn copyTree(
+    from linux.Root,
+    to linux.Root,
+    name String,
+    owner Owner,
+    total i64,
+    &progress Progress
+) Result<void, MoveError> {
+    markMove(to, name, CopyingPhase()) else error {
+        return .Err(error)
+    }
+    progress.Step(0, total)
+    const paths = treeOf(from) else error {
+        return .Err(error)
+    }
+    var work = copier { from = from to = to owner = owner done = 0 total = total }
+    var index = 0
+    while index < paths.Len() {
+        work.entry(paths.At(index), &progress) else error {
+            return .Err(error)
+        }
+        index += 1
+    }
+    sweepParts(to)
+}
+
+fn digestIn(root linux.Root, path String) Result<String, MoveError> {
+    const flags = linux.ReadOnlyFlag() | linux.NoFollowFlag()
+    const descriptor = root.Open(path, flags, 0) else error {
+        return .Err(rootFailure("openat", path, error))
+    }
+    var hash = bytes.NewSha256()
+    while true {
+        const piece = linux.ReadSome(descriptor, 1048576) else error {
+            linux.CloseDescriptor(descriptor)
+            return .Err(rootFailure("read", path, error))
+        }
+        if byteCount(piece) == 0 break
+        hash.WriteBytes(piece) else {
+            linux.CloseDescriptor(descriptor)
+            return .Err(.Failed("sha256 failure"))
+        }
+    }
+    linux.CloseDescriptor(descriptor)
+    const sum = hash.Finish() else {
+        return .Err(.Failed("sha256 failure"))
+    }
+    .Ok(texts.Hex(sum))
+}
+
+fn changedAt(path String) MoveError {
+    .Changed(": " + path)
+}
+
+// Checks one path of a copy against the original.
+fn checkPath(
+    from linux.Root,
+    to linux.Root,
+    path String
+) Result<i64, MoveError> {
+    const facts = from.Status(path) else error {
+        return .Err(rootFailure("lstat", path, error))
+    }
+    const have = to.Status(path) else {
+        return .Err(.Changed(": " + path + " is missing"))
+    }
+    if facts.IsDirectory() {
+        if !have.IsDirectory() return .Err(changedAt(path))
+        return .Ok(0)
+    }
+    if facts.IsLink() {
+        const first = from.ReadLink(path) else {
+            return .Err(changedAt(path))
+        }
+        const second = to.ReadLink(path) else {
+            return .Err(changedAt(path))
+        }
+        if first != second return .Err(changedAt(path))
+        return .Ok(0)
+    }
+    if !facts.IsRegular() return .Ok(0)
+    if !have.IsRegular() || have.Size != facts.Size {
+        return .Err(changedAt(path))
+    }
+    const first = digestIn(from, path) else error {
+        return .Err(error)
+    }
+    const second = digestIn(to, path) else error {
+        return .Err(error)
+    }
+    if first != second return .Err(changedAt(path))
+    .Ok(wideSize(facts.Size))
+}
+
+// Checks a copy against its original byte for byte and marks it
+// verified, as the Go original's migrate.Verify does.
+fn MoveVerify(
+    source String,
+    destination String,
+    name String,
+    &progress Progress
+) Result<void, MoveError> {
+    const total = MoveSize(source) else error {
+        return .Err(error)
+    }
+    const from = openRootAt(source) else error {
+        return .Err(error)
+    }
+    const to = openRootAt(destination) else error {
+        from.Close()
+        return .Err(error)
+    }
+    const result = verifyTree(from, to, name, total, &progress)
+    from.Close()
+    to.Close()
+    result
+}
+
+fn verifyTree(
+    from linux.Root,
+    to linux.Root,
+    name String,
+    total i64,
+    &progress Progress
+) Result<void, MoveError> {
+    progress.Step(0, total)
+    const paths = treeOf(from) else error {
+        return .Err(error)
+    }
+    var done i64 = 0
+    var index = 0
+    while index < paths.Len() {
+        const path = paths.At(index)
+        index += 1
+        const checked = checkPath(from, to, path) else error {
+            return .Err(error)
+        }
+        const facts = from.Status(path) else error {
+            return .Err(rootFailure("lstat", path, error))
+        }
+        if facts.IsRegular() {
+            done += checked
+            progress.Step(done, total)
+        }
+    }
+    markMove(to, name, VerifiedPhase())
+}
+
+// Empties the source of a verified move after checking the copy once
+// more, then ends the move, as the Go original's RemoveSource does.
+fn MoveRemoveSource(
+    source String,
+    destination String,
+    name String
+) Result<void, MoveError> {
+    if MoveState(destination, name) != VerifiedPhase() {
+        return .Err(.Failed("the copy was not verified"))
+    }
+    var quiet = Silent()
+    MoveVerify(source, destination, name, &quiet) else error {
+        return .Err(error)
+    }
+    const from = openRootAt(source) else error {
+        return .Err(error)
+    }
+    const emptied = emptyRoot(from)
+    from.Close()
+    emptied else error {
+        return .Err(error)
+    }
+    MoveFinish(destination)
+}
+
+fn emptyRoot(from linux.Root) Result<void, MoveError> {
+    const names = namesIn(from, ".") else error {
+        return .Err(error)
+    }
+    var index = 0
+    while index < names.Len() {
+        const entry = names.At(index)
+        index += 1
+        if entry == MoveJournal() continue
+        from.RemoveAll(entry) else error {
+            return .Err(rootFailure("RemoveAll", entry, error))
+        }
+    }
+    .Ok
+}
+
+// Ends a move by removing its journal; a journal that is not there is
+// fine.
+fn MoveFinish(destination String) Result<void, MoveError> {
+    const path = destination + "/" + MoveJournal()
+    match linux.RemovePath(path) {
+        Ok: .Ok
+        Err(error): {
+            if linux.ErrorNumber(error) == 2 return .Ok
+            .Err(.Failed(PathFailure("remove", path, error)))
+        }
+    }
+}

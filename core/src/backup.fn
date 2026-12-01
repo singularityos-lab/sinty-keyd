@@ -717,39 +717,11 @@ struct extractor {
         .Ok
     }
 
-    fn isDirectory(self, name String) bool {
-        const flags = linux.ReadOnlyFlag() | linux.DirectoryFlag()
-        const descriptor = self.root.Open(name, flags, 0) else {
-            return false
-        }
-        linux.CloseDescriptor(descriptor)
-        true
-    }
-
     // Makes a directory and the ones above it, as Go's os.MkdirAll does.
     fn makeAll(&self, name String, mode u32) Result<void, BackupError> {
-        if name == "." || name == "" return .Ok
-        const flags = linux.ReadOnlyFlag() | linux.DirectoryFlag()
-        match self.root.Open(name, flags, 0) {
-            Ok(descriptor): {
-                linux.CloseDescriptor(descriptor)
-                return .Ok
-            }
-            Err(error): {
-                if linux.ErrorNumber(error) != 2 {
-                    return .Err(.Failed(PathFailure("mkdir", self.full(name), error)))
-                }
-            }
-        }
-        self.makeAll(DirOf(name), mode) else error {
-            return .Err(error)
-        }
-        match self.root.MakeDirectory(name, mode) {
+        match self.root.MakeAll(name, mode) {
             Ok: .Ok
-            Err(error): {
-                if self.isDirectory(name) return .Ok
-                .Err(.Failed(PathFailure("mkdir", self.full(name), error)))
-            }
+            Err(error): .Err(.Failed(PathFailure("mkdir", self.full(name), error)))
         }
     }
 

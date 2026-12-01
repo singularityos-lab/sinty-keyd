@@ -4,7 +4,7 @@ target linux
 package crypto 0.1.0 sha256:8d57056fe53b7cafe19d0f8f19dc126a37f576889b7eecbe81fb1359d110b8c3 registry foundation
 package fido2 0.1.0 sha256:20604b090530400f454c25337e9b72ccc2afd19882e036b103e1b31cdc48d95a registry foundation
 package gojson 0.1.0 sha256:cb7c8f5094976b932aa35a3ab81e48391c149270b9352836d8fead03a870dd22 registry foundation
-package linux 0.1.29 sha256:22e64e22029d2e26fa3e9ad6f2177b2a0a5c39c36d94598df3e6c38f7a051c35 registry foundation
+package linux 0.1.30 sha256:5bcb5414ebc5a1a69049b1a799a877ed2a96996acc60d89b38203c398357b0ce registry foundation
 package tar 0.1.0 sha256:c872ccf30ca9d97bfb3c3e2fddca6be032ced1812220767a8cc76edf8f419ff7 registry foundation
 package texts 0.1.8 sha256:6999aabe097519d24cf86eb1a0a2dbbea285043c8decd09d258afaed91a6e938 registry foundation
 edge crypto texts

@@ -1,0 +1,259 @@
+package sinty.key
+
+import linux
+import std.bytes
+import std.text
+import texts
+
+fn writeMode(path String, content bytes.Bytes, mode u32) void {
+    MakeAll(parentOf(path), 493) else reason {
+        panic(reason)
+    }
+    WriteFileMode(path, content, mode) else reason {
+        panic(reason)
+    }
+    linux.ChangeMode(path, mode) else {
+        panic("chmod " + path)
+    }
+}
+
+fn bigBinary() own bytes.Bytes {
+    const size u64 = 3145728
+    var out = newBuilder(size)
+    var index u64 = 0
+    while index < size {
+        out.WriteByte(index & 255) else {
+            panic("build")
+        }
+        index += 1
+    }
+    finished(&out)
+}
+
+fn homeTree(name String) String {
+    const src = freshRoot(name) + "/src"
+    MakeAll(src + "/Documents/deep", 493) else reason {
+        panic(reason)
+    }
+    MakeAll(src + "/.cache/thumbs", 448) else reason {
+        panic(reason)
+    }
+    writeMode(src + "/Documents/deep/note.txt", bytes.FromText("hello"), 416)
+    writeMode(src + "/run.sh", bytes.FromText("#!/bin/sh\n"), 493)
+    writeMode(src + "/empty", bytes.FromText(""), 384)
+    writeMode(src + "/.cache/thumbs/a.png", bytes.FromText("cache"), 384)
+    linux.SymbolicLink("Documents/deep/note.txt", src + "/link") else {
+        panic("symlink")
+    }
+    linux.SymbolicLink("/etc/passwd", src + "/outside") else {
+        panic("symlink")
+    }
+    writeMode(src + "/Documents/big.bin", bigBinary(), 384)
+    src
+}
+
+fn emptyPlace(path String) String {
+    MakeAll(path, 448) else reason {
+        panic(reason)
+    }
+    text.Copy(path)
+}
+
+fn me() Owner {
+    Owner { User = 0 - 1 Group = 0 - 1 }
+}
+
+// Keeps the last step of a copy.
+struct Recorder implements Progress {
+    // Holds the bytes done at the last step.
+    Last i64
+    // Holds the bytes in all at the last step.
+    Total i64
+
+    // Keeps a step.
+    fn Step(&self, done i64, total i64) void {
+        self.Last = done
+        self.Total = total
+    }
+}
+
+fn moved(result Result<void, MoveError>) String {
+    match result {
+        Ok: ""
+        Err(error): DescribeMove(error)
+    }
+}
+
+fn exists(path String) bool {
+    match linux.LinkStatus(path) {
+        Ok(found): true
+        Err(error): false
+    }
+}
+
+fn modeOf(path String) u32 {
+    const facts = linux.Status(path) else {
+        return 0
+    }
+    facts.Mode & 4095
+}
+
+fn timesOf(path String) String {
+    const parent = parentOf(path)
+    const root = linux.OpenRoot(parent) else {
+        return "?"
+    }
+    const name = texts.Slice(path, text.ByteLen(parent) + 1, text.ByteLen(path))
+    const facts = root.Status(name) else {
+        root.Close()
+        return "?"
+    }
+    root.Close()
+    format2(facts.ModifiedSeconds, facts.ModifiedNanoseconds)
+}
+
+fn format2(seconds i64, nanoseconds i64) String {
+    texts.Hex(bigEndian(unsignedOf(seconds), 8)) + "." +
+        texts.Hex(bigEndian(unsignedOf(nanoseconds), 8))
+}
+
+fn unsignedOf(value i64) u64 {
+    const wide = u64.From(value) else {
+        return 0
+    }
+    wide
+}
+
+test "a home is copied whole and checked" {
+    const src = homeTree("move-copy")
+    const dst = emptyPlace("testdata/run-move-copy/dst")
+    var steps = Recorder { Last = 0 Total = 0 }
+    expect(moved(MoveCopy(src, dst, "to-key", me(), &steps)) == "")
+    expect(steps.Last == steps.Total && steps.Total == 5 + 10 + 3145728)
+    expect(MoveState(dst, "to-key") == CopyingPhase())
+    expect(MoveState(dst, "from-key") == "")
+    expect(fileText(dst + "/Documents/deep/note.txt") == "hello")
+    expect(modeOf(dst + "/run.sh") == 493)
+    const outside = linux.ReadLink(dst + "/outside") else {
+        panic("link lost")
+    }
+    expect(outside == "/etc/passwd")
+    expect(!exists(dst + "/.cache"))
+    expect(timesOf(src + "/Documents/big.bin") == timesOf(dst + "/Documents/big.bin"))
+    var quiet = Silent()
+    expect(moved(MoveVerify(src, dst, "to-key", &quiet)) == "")
+    expect(MoveState(dst, "to-key") == VerifiedPhase())
+}
+
+test "a broken copy resumes and leaves no parts" {
+    const src = homeTree("move-resume")
+    const dst = emptyPlace("testdata/run-move-resume/dst")
+    MakeAll(dst + "/Documents/deep", 448) else reason {
+        panic(reason)
+    }
+    writeMode(dst + "/Documents/big.bin", bytes.FromText("half"), 384)
+    writeMode(dst + "/Documents/big.bin.sinty-part", bytes.FromText("torn"), 384)
+    writeMode(dst + "/Documents/deep/gone.txt.sinty-part", bytes.FromText("torn"), 384)
+    writeMode(dst + "/run.sh", bytes.FromText("#!/bin/XX\n"), 493)
+    const root = linux.OpenRoot(src) else {
+        panic("root")
+    }
+    const facts = root.Status("run.sh") else {
+        panic("status")
+    }
+    root.Close()
+    const target = linux.OpenRoot(dst) else {
+        panic("root")
+    }
+    target.SetTimes("run.sh", facts.ModifiedSeconds, facts.ModifiedNanoseconds) else {
+        panic("times")
+    }
+    target.Close()
+    var quiet = Silent()
+    expect(moved(MoveCopy(src, dst, "to-key", me(), &quiet)) == "")
+    expect(fileText(dst + "/run.sh") == "#!/bin/XX\n")
+    expect(!exists(dst + "/Documents/big.bin.sinty-part"))
+    expect(!exists(dst + "/Documents/deep/gone.txt.sinty-part"))
+    const found = moved(MoveVerify(src, dst, "to-key", &quiet))
+    expect(found == "the copy does not match the original: run.sh")
+}
+
+test "a damaged copy is found and the source is kept" {
+    const src = homeTree("move-damage")
+    const dst = emptyPlace("testdata/run-move-damage/dst")
+    var quiet = Silent()
+    expect(moved(MoveCopy(src, dst, "from-key", me(), &quiet)) == "")
+    const path = dst + "/Documents/big.bin"
+    const before = timesOf(path)
+    const flipped = texts.FromHex("ff") else {
+        panic("hex")
+    }
+    linux.WriteRange(path, 1048576, flipped) else {
+        panic("damage")
+    }
+    const root = linux.OpenRoot(src + "/Documents") else {
+        panic("root")
+    }
+    const facts = root.Status("big.bin") else {
+        panic("status")
+    }
+    root.Close()
+    const target = linux.OpenRoot(dst + "/Documents") else {
+        panic("root")
+    }
+    target.SetTimes("big.bin", facts.ModifiedSeconds, facts.ModifiedNanoseconds) else {
+        panic("times")
+    }
+    target.Close()
+    expect(timesOf(path) == before)
+    const found = moved(MoveVerify(src, dst, "from-key", &quiet))
+    expect(found == "the copy does not match the original: Documents/big.bin")
+    expect(moved(MoveRemoveSource(src, dst, "from-key")) != "")
+    expect(exists(src + "/run.sh"))
+}
+
+test "the source goes only after a fresh check" {
+    const src = homeTree("move-remove")
+    const dst = emptyPlace("testdata/run-move-remove/dst")
+    var quiet = Silent()
+    expect(moved(MoveCopy(src, dst, "to-key", me(), &quiet)) == "")
+    expect(moved(MoveVerify(src, dst, "to-key", &quiet)) == "")
+    writeMode(src + "/late.txt", bytes.FromText("written after the check"), 384)
+    const late = moved(MoveRemoveSource(src, dst, "to-key"))
+    expect(late == "the copy does not match the original: late.txt is missing")
+    linux.RemovePath(src + "/late.txt") else {
+        panic("remove")
+    }
+    expect(moved(MoveRemoveSource(src, dst, "to-key")) == "")
+    const root = linux.OpenRoot(src) else {
+        panic("root")
+    }
+    const left = root.List(".") else {
+        panic("list")
+    }
+    root.Close()
+    expect(left == "")
+    expect(fileText(dst + "/Documents/deep/note.txt") == "hello")
+    expect(!exists(dst + "/" + MoveJournal()))
+}
+
+test "a copy never writes through a link out of the destination" {
+    const base = freshRoot("move-inside")
+    const src = emptyPlace(base + "/src")
+    const dst = emptyPlace(base + "/dst")
+    const outside = emptyPlace(base + "/outside")
+    writeMode(src + "/sub/file", bytes.FromText("x"), 384)
+    linux.SymbolicLink("../outside", dst + "/sub") else {
+        panic("symlink")
+    }
+    var quiet = Silent()
+    expect(moved(MoveCopy(src, dst, "to-key", me(), &quiet)) != "")
+    const root = linux.OpenRoot(outside) else {
+        panic("root")
+    }
+    const left = root.List(".") else {
+        panic("list")
+    }
+    root.Close()
+    expect(left == "")
+}
