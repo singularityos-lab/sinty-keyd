@@ -1,0 +1,443 @@
+package sinty.key
+
+import busservice
+import gojson
+import linux
+import std.bytes
+import std.format
+import std.io
+import std.text
+import texts
+
+// Names the kind of a trusted Sinty Key.
+fn KindKey() String {
+    "key"
+}
+
+// Writes a line to the log, as the Go original's log.Printf does with
+// its prefix.
+fn logLine(message String) void {
+    // Nothing can be done about a standard error that is closed.
+    discard io.WriteStderrText("sinty-keyd: " + message + "\n")
+}
+
+// The devices this computer trusts, in parallel lists.
+struct trustList {
+    kind texts.List
+    id texts.List
+    name texts.List
+    counter texts.List
+    added texts.List
+    last texts.List
+
+    fn len(self) i32 {
+        self.kind.Len()
+    }
+
+    fn find(self, kind String, id String) i32 {
+        var index = 0
+        while index < self.len() {
+            if self.kind.At(index) == kind && self.id.At(index) == id {
+                return index
+            }
+            index += 1
+        }
+        0 - 1
+    }
+
+    fn add(
+        &self,
+        kind String,
+        id String,
+        name String,
+        counter u64,
+        added i64,
+        last i64
+    ) void {
+        self.kind.Append(text.Copy(kind))
+        self.id.Append(text.Copy(id))
+        self.name.Append(text.Copy(name))
+        self.counter.Append(format.U64(counter))
+        self.added.Append(format.I64(added))
+        self.last.Append(format.I64(last))
+    }
+
+    fn removeAt(&self, index i32) void {
+        self.kind = self.kind.WithoutAt(index)
+        self.id = self.id.WithoutAt(index)
+        self.name = self.name.WithoutAt(index)
+        self.counter = self.counter.WithoutAt(index)
+        self.added = self.added.WithoutAt(index)
+        self.last = self.last.WithoutAt(index)
+    }
+
+    fn counterAt(self, index i32) u64 {
+        numberOf(self.counter.At(index))
+    }
+
+    fn addedAt(self, index i32) i64 {
+        signedOf(self.added.At(index))
+    }
+
+    fn lastAt(self, index i32) i64 {
+        signedOf(self.last.At(index))
+    }
+
+    fn before(self, left i32, right i32) bool {
+        const kinds = text.Compare(self.kind.At(left), self.kind.At(right))
+        if kinds != 0 return kinds < 0
+        text.Compare(self.id.At(left), self.id.At(right)) < 0
+    }
+
+    fn swap(&self, left i32, right i32) void {
+        swapIn(&self.kind, left, right)
+        swapIn(&self.id, left, right)
+        swapIn(&self.name, left, right)
+        swapIn(&self.counter, left, right)
+        swapIn(&self.added, left, right)
+        swapIn(&self.last, left, right)
+    }
+
+    // Orders the devices by kind, then by ID.
+    fn sort(&self) void {
+        var index = 1
+        while index < self.len() {
+            var at = index
+            while at > 0 && self.before(at, at - 1) {
+                self.swap(at, at - 1)
+                at -= 1
+            }
+            index += 1
+        }
+    }
+
+    fn encoded(self) Result<String, String> {
+        var out = gojson.NewWriter()
+        out.OpenList()
+        var index = 0
+        while index < self.len() {
+            out.Open()
+            out.Key("kind")
+            out.Text(self.kind.At(index))
+            out.Key("id")
+            out.Text(self.id.At(index))
+            out.Key("name")
+            out.Text(self.name.At(index))
+            if self.counterAt(index) != 0 {
+                out.Key("counter")
+                out.Uint(self.counterAt(index))
+            }
+            out.Key("added")
+            out.Int(self.addedAt(index))
+            out.Key("last")
+            out.Int(self.lastAt(index))
+            out.Close()
+            index += 1
+        }
+        out.CloseList()
+        out.Indented("", "  ")
+    }
+}
+
+fn swapIn(&list texts.List, left i32, right i32) void {
+    const first = text.Copy(list.At(left))
+    list.Set(left, text.Copy(list.At(right)))
+    list.Set(right, $first)
+}
+
+fn signedOf(value String) i64 {
+    if text.StartsWith(value, "-") {
+        const size = text.ByteLen(value)
+        const magnitude = numberOf(texts.Slice(value, 1, size))
+        const signed = i64.From(magnitude) else {
+            return 0
+        }
+        return 0 - signed
+    }
+    const signed = i64.From(numberOf(value)) else {
+        return 0
+    }
+    signed
+}
+
+fn noTrust() trustList {
+    trustList {
+        kind = texts.NewList()
+        id = texts.NewList()
+        name = texts.NewList()
+        counter = texts.NewList()
+        added = texts.NewList()
+        last = texts.NewList()
+    }
+}
+
+// One trusted device being read: its fields as Go fills them.
+struct trustEntry {
+    kind String
+    id String
+    name String
+    counter u64
+    added i64
+    last i64
+}
+
+fn trustTarget(path String, goType String) gojson.Target {
+    gojson.Field("Device", path, goType)
+}
+
+fn readTrustMember(
+    &decoder gojson.Decoder,
+    key String,
+    value gojson.Value,
+    &entry trustEntry
+) void {
+    if gojson.Named(key, "kind") {
+        match decoder.Text(value, trustTarget("kind", "string")) {
+            Some(found): {
+                entry.kind = found
+            }
+            None: {}
+        }
+        return
+    }
+    if gojson.Named(key, "id") {
+        match decoder.Text(value, trustTarget("id", "string")) {
+            Some(found): {
+                entry.id = found
+            }
+            None: {}
+        }
+        return
+    }
+    if gojson.Named(key, "name") {
+        match decoder.Text(value, trustTarget("name", "string")) {
+            Some(found): {
+                entry.name = found
+            }
+            None: {}
+        }
+        return
+    }
+    readTrustNumber(&decoder, key, value, &entry)
+}
+
+fn readTrustNumber(
+    &decoder gojson.Decoder,
+    key String,
+    value gojson.Value,
+    &entry trustEntry
+) void {
+    if gojson.Named(key, "counter") {
+        match decoder.Uint(value, trustTarget("counter", "uint32"), 32) {
+            Some(found): {
+                entry.counter = found
+            }
+            None: {}
+        }
+        return
+    }
+    if gojson.Named(key, "added") {
+        match decoder.Int(value, trustTarget("added", "int64"), 64) {
+            Some(found): {
+                entry.added = found
+            }
+            None: {}
+        }
+        return
+    }
+    if gojson.Named(key, "last") {
+        match decoder.Int(value, trustTarget("last", "int64"), 64) {
+            Some(found): {
+                entry.last = found
+            }
+            None: {}
+        }
+    }
+}
+
+// Reads a list of trusted devices as json.Unmarshal reads it into
+// []Device; any failure gives nothing, as the Go original treats it.
+fn parseTrust(data bytes.Bytes) trustList {
+    var out = noTrust()
+    const made = gojson.NewDecoder(data) else {
+        return out
+    }
+    var decoder = made
+    const target = gojson.Top("[]service.Device")
+    const listed = decoder.List(decoder.Root(), target)
+    var items = match listed {
+        Some(found): found
+        None: {
+            return noTrust()
+        }
+    }
+    while items.Next(decoder) {
+        var entry = trustEntry {
+            kind = ""
+            id = ""
+            name = ""
+            counter = 0
+            added = 0
+            last = 0
+        }
+        const element = gojson.Top("service.Device")
+        match decoder.Object(items.Value, element) {
+            Some(found): {
+                var members = found
+                while members.Next(decoder) {
+                    readTrustMember(&decoder, members.Key, members.Value, &entry)
+                }
+            }
+            None: {}
+        }
+        out.add(
+            entry.kind,
+            entry.id,
+            entry.name,
+            entry.counter,
+            entry.added,
+            entry.last
+        )
+    }
+    match decoder.Finish() {
+        Ok: out
+        Err(problem): noTrust()
+    }
+}
+
+methods Service {
+    fn loadTrust(self) trustList {
+        if self.config.TrustFile == "" return noTrust()
+        const read = linux.ReadRange(self.config.TrustFile, 0, linux.MaxRange()) else {
+            return noTrust()
+        }
+        parseTrust(read)
+    }
+
+    fn saveTrust(self, &list trustList) Result<void, String> {
+        if self.config.TrustFile == "" return .Ok
+        list.sort()
+        const data = list.encoded() else reason {
+            return .Err(reason)
+        }
+        MakeAll(directoryOf(self.config.TrustFile), 448) else reason {
+            return .Err(reason)
+        }
+        const fresh = self.config.TrustFile + ".new"
+        WriteFileMode(fresh, bytes.FromText(data), 384) else reason {
+            return .Err(reason)
+        }
+        linux.Rename(fresh, self.config.TrustFile) else error {
+            const code = linux.ErrorText(linux.ErrorNumber(error))
+            return .Err("rename " + fresh + " " + self.config.TrustFile + ": " + code)
+        }
+        .Ok
+    }
+
+    fn saveQuietly(self, &list trustList) void {
+        // The Go original drops a failure to save the trusted devices.
+        discard self.saveTrust(&list)
+    }
+
+    fn trust(
+        self,
+        kind String,
+        id String,
+        name String,
+        counter u64
+    ) void {
+        var list = self.loadTrust()
+        const now = nowSeconds()
+        const index = list.find(kind, id)
+        if index >= 0 {
+            if name != "" {
+                list.name.Set(index, text.Copy(name))
+            }
+            if counter != 0 {
+                list.counter.Set(index, format.U64(counter))
+            }
+            list.last.Set(index, format.I64(now))
+            self.saveQuietly(&list)
+            return
+        }
+        list.add(kind, id, name, counter, now, now)
+        self.saveQuietly(&list)
+    }
+
+    fn seen(self, kind String, id String) void {
+        var list = self.loadTrust()
+        const index = list.find(kind, id)
+        if index < 0 return
+        list.last.Set(index, format.I64(nowSeconds()))
+        self.saveQuietly(&list)
+    }
+
+    fn untrust(self, kind String, id String) void {
+        var list = self.loadTrust()
+        const index = list.find(kind, id)
+        if index < 0 return
+        list.removeAt(index)
+        self.saveQuietly(&list)
+    }
+
+    // Lists the trusted devices as Devices answers: a(sssxx).
+    fn Devices(self) busservice.Shape {
+        const list = self.loadTrust()
+        var shape = busservice.NewShape("a(sssxx)")
+        shape.Count(list.len())
+        var index = 0
+        while index < list.len() {
+            shape.Text(list.kind.At(index))
+            shape.Text(list.id.At(index))
+            shape.Text(list.name.At(index))
+            shape.Number(list.addedAt(index))
+            shape.Number(list.lastAt(index))
+            index += 1
+        }
+        shape
+    }
+
+    // Stops trusting a device. A Key is also refused by this computer's
+    // TPM from now on.
+    fn Revoke(&self, kind String, id String) Result<void, Failure> {
+        const list = self.loadTrust()
+        const index = list.find(kind, id)
+        if index < 0 return .Err(unknownDevice())
+        if kind == KindKey() && self.hasTPM {
+            const bumped = self.tpm.Bump(list.counterAt(index))
+            match bumped {
+                Ok(value): {}
+                Err(error): {
+                    return .Err(failed(DescribeTPM(error)))
+                }
+            }
+        }
+        self.untrust(kind, id)
+        var shape = busservice.NewShape("ss")
+        shape.Text(kind)
+        shape.Text(id)
+        self.note(false, "Revoked", $shape)
+        .Ok
+    }
+
+    // Trusts a device another system service vouches for; the caller's
+    // user is checked by the bus layer.
+    fn Trust(
+        self,
+        caller i64,
+        kind String,
+        id String,
+        name String
+    ) Result<void, Failure> {
+        const refused = "only system services can add trusted devices"
+        if caller < 0 || caller != i64.From(linux.User()) {
+            return .Err(failure("NotAllowed", refused))
+        }
+        if kind == "" || kind == KindKey() || id == "" {
+            const remembered = "a Sinty Key is trusted by remembering it"
+            return .Err(failure("NotAllowed", remembered))
+        }
+        self.trust(kind, id, name, 0)
+        .Ok
+    }
+}

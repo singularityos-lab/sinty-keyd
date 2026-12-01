@@ -1,0 +1,361 @@
+package sinty.key
+
+import fido2
+import gojson
+import linux
+import std.bytes
+import std.text
+import texts
+
+// Names the bus name, the object and the interface of the service.
+fn BusName() String {
+    "dev.sinty.Key1"
+}
+
+// Names the object path of the service.
+fn ObjectPath() String {
+    "/dev/sinty/Key1"
+}
+
+// Names the directory on a Key that holds its encrypted data.
+fn DataDir() String {
+    "Data"
+}
+
+fn errorPrefix() String {
+    "dev.sinty.Key1.Error."
+}
+
+// Why a call failed: the last part of a D-Bus error name and its text.
+struct Failure {
+    // Holds the error name after `dev.sinty.Key1.Error.`.
+    Name String
+    // Holds the text, as the Go original words it.
+    Text String
+
+    // Returns the whole D-Bus error name.
+    fn ErrorName(self) String {
+        errorPrefix() + self.Name
+    }
+}
+
+fn failed(reason String) Failure {
+    Failure { Name = "Failed" Text = text.Copy(reason) }
+}
+
+fn failure(name String, reason String) Failure {
+    Failure { Name = text.Copy(name) Text = text.Copy(reason) }
+}
+
+fn deviceName(error fido2.Error) String {
+    match error {
+        Denied: "NotTouched"
+        Timeout: "NotTouched"
+        PINRequired: "SecurityKeyPinRequired"
+        PINInvalid: "WrongSecurityKeyPin"
+        PINBlocked: "SecurityKeyPinBlocked"
+        NoHmacSecret: "SecurityKeyUnsupported"
+        _: "Failed"
+    }
+}
+
+fn fileName(error FileError) String {
+    match error {
+        NoKey: "NotAKey"
+        Tampered: "Tampered"
+        _: "Failed"
+    }
+}
+
+fn keyName(error KeyError) String {
+    match error {
+        WrongPIN: "WrongPin"
+        WrongCode: "WrongCode"
+        Copy: "Copy"
+        ShortPIN: "ShortPin"
+        Exists: "Exists"
+        NotRemembered: "NotRemembered"
+        FactorRequired: "SecurityKeyRequired"
+        UnknownFactor: "UnknownSecurityKey"
+        FactorExists: "SecurityKeyExists"
+        TooManyFactors: "TooManySecurityKeys"
+        NoFactor: "NoSecurityKey"
+        File(problem): fileName(problem)
+        Device(problem): deviceName(problem)
+        _: "Failed"
+    }
+}
+
+// Turns what went wrong with a Key into the error the Go original sends.
+fn KeyFailure(error KeyError) Failure {
+    failure(keyName(error), Describe(error))
+}
+
+fn fileFailure(error FileError) Failure {
+    failure(fileName(error), DescribeFile(error))
+}
+
+fn backupName(error BackupError) String {
+    match error {
+        NotBackup: "NotABackup"
+        WrongCode: "WrongCode"
+        Damaged(detail): "Damaged"
+        Failed(reason): "Failed"
+    }
+}
+
+// Turns what went wrong with a backup into the error the Go original
+// sends.
+fn BackupFailure(error BackupError) Failure {
+    failure(backupName(error), DescribeBackup(error))
+}
+
+fn placeRefused() Failure {
+    failure("NotAllowed", "only removable drives can hold a Sinty Key")
+}
+
+fn unknownDevice() Failure {
+    failure("Unknown", "this device is not trusted here")
+}
+
+// Adds, removes and applies fscrypt keys.
+contract Crypt {
+    // Adds a key to the file system of a directory and returns its
+    // identifier.
+    fn AddKey(&self, directory String, raw bytes.Bytes) Result<String, String>
+    // Removes a key by its identifier.
+    fn RemoveKey(&self, directory String, id String) Result<void, String>
+    // Sets the encryption policy of an empty directory.
+    fn SetPolicy(&self, directory String, id String) Result<void, String>
+}
+
+// The fscrypt keys of the kernel.
+struct KernelCrypt implements Crypt {
+    // Holds nothing; the kernel keeps the keys.
+    unused bool
+
+    fn AddKey(
+        &self,
+        directory String,
+        raw bytes.Bytes
+    ) Result<String, String> {
+        AddFscryptKey(directory, raw)
+    }
+
+    fn RemoveKey(&self, directory String, id String) Result<void, String> {
+        RemoveFscryptKey(directory, id)
+    }
+
+    fn SetPolicy(&self, directory String, id String) Result<void, String> {
+        SetFscryptPolicy(directory, id)
+    }
+}
+
+// Returns the fscrypt keys of the kernel.
+fn NewKernelCrypt() own KernelCrypt {
+    own KernelCrypt { unused = false }
+}
+
+// Why a mount or an unmount failed: its text, and the error number it
+// wraps, which Go's errors.Is matches, or 0.
+struct MountError {
+    // Holds the text, as the Go original words it.
+    Text String
+    // Holds the error number, or 0 when there is none.
+    Code i32
+
+    // Reports whether the cause was a missing file.
+    fn Missing(self) bool {
+        self.Code == 2
+    }
+}
+
+fn mountError(reason String, code i32) MountError {
+    MountError { Text = text.Copy(reason) Code = code }
+}
+
+// Mounts and unmounts drives.
+contract Mounter {
+    // Mounts a device on a directory with the options a file system
+    // takes, read-only when asked.
+    fn Mount(
+        &self,
+        device String,
+        directory String,
+        options String,
+        readOnly bool
+    ) Result<void, MountError>
+    // Detaches what is mounted on a directory.
+    fn Unmount(&self, directory String) Result<void, MountError>
+}
+
+fn fileSystems() texts.List {
+    texts.Fields("ext4 f2fs btrfs exfat vfat xfs")
+}
+
+fn mountFlags(readOnly bool) u64 {
+    const flags = linux.NoSetUser() | linux.NoDevices() | linux.NoExecute()
+    if readOnly return flags | linux.ReadOnly()
+    flags
+}
+
+// Mounts with the mount system call, trying each file system a Key can
+// use in turn, as the Go original does.
+struct SystemMounter implements Mounter {
+    // Holds nothing; the kernel keeps the mounts.
+    unused bool
+
+    fn Mount(
+        &self,
+        device String,
+        directory String,
+        options String,
+        readOnly bool
+    ) Result<void, MountError> {
+        var first = mountError("", 0)
+        const kinds = fileSystems()
+        var index = 0
+        while index < kinds.Len() {
+            const kind = kinds.At(index)
+            index += 1
+            var given = ""
+            if kind == "vfat" || kind == "exfat" {
+                given = text.Copy(options)
+            }
+            const flags = mountFlags(readOnly)
+            const mounted = linux.Mount(device, directory, kind, flags, given)
+            const error = match mounted {
+                Ok: {
+                    return .Ok
+                }
+                Err(found): found
+            }
+            const code = linux.ErrorNumber(error)
+            if first.Text == "" && code != 22 && code != 19 {
+                const words = "mount " + device + " as " + kind + ": " +
+                    linux.ErrorText(code)
+                first = mountError(words, code)
+            }
+        }
+        if first.Text == "" {
+            const none = "mount " + device + ": no supported filesystem"
+            return .Err(mountError(none, 0))
+        }
+        .Err(first)
+    }
+
+    fn Unmount(&self, directory String) Result<void, MountError> {
+        linux.Unmount(directory, linux.Detach()) else error {
+            const code = linux.ErrorNumber(error)
+            return .Err(mountError(linux.ErrorText(code), code))
+        }
+        .Ok
+    }
+}
+
+// Returns the mounts of the kernel.
+fn NewSystemMounter() own SystemMounter {
+    own SystemMounter { unused = false }
+}
+
+// Returns the Unix seconds of a time the key file holds as RFC 3339.
+fn unixOf(moment String) i64 {
+    const parsed = gojson.ParseTime(bytes.FromText(moment)) else {
+        return 0 - 62135596800
+    }
+    parsed.Seconds
+}
+
+fn hasPrefix(value String, prefix String) bool {
+    text.StartsWith(value, prefix)
+}
+
+// Cleans a path as Go's filepath.Clean does.
+fn cleanPath(path String) String {
+    texts.CleanPath(path)
+}
+
+fn isAbsolute(path String) bool {
+    texts.ByteAt(path, 0) == 47
+}
+
+fn baseName(path String) String {
+    const clean = cleanPath(path)
+    const size = text.ByteLen(clean)
+    if clean == "/" return "/"
+    var index = size
+    while index > 0 {
+        if texts.ByteAt(clean, index - 1) == 47 {
+            return texts.Slice(clean, index, size)
+        }
+        index -= 1
+    }
+    clean
+}
+
+fn directoryOf(path String) String {
+    const clean = cleanPath(path)
+    const size = text.ByteLen(clean)
+    var index = size
+    while index > 0 {
+        if texts.ByteAt(clean, index - 1) == 47 {
+            if index == 1 return "/"
+            return texts.Slice(clean, 0, index - 1)
+        }
+        index -= 1
+    }
+    "."
+}
+
+// Joins path parts and cleans the result, as Go's filepath.Join does.
+fn joinAll(parts texts.List) String {
+    var out = ""
+    var index = 0
+    while index < parts.Len() {
+        const part = parts.At(index)
+        index += 1
+        if part == "" continue
+        if out == "" {
+            out = text.Copy(part)
+            continue
+        }
+        out += "/" + part
+    }
+    if out == "" return ""
+    cleanPath(out)
+}
+
+fn join(left String, right String) String {
+    var parts = texts.NewList()
+    parts.Append(text.Copy(left))
+    parts.Append(text.Copy(right))
+    joinAll(parts)
+}
+
+// Reports whether a mount point lies strictly below one of the media
+// roots.
+fn underMedia(point String, roots texts.List) bool {
+    const slashed = point + "/"
+    var index = 0
+    while index < roots.Len() {
+        const root = roots.At(index)
+        index += 1
+        if hasPrefix(slashed, root) && slashed != root return true
+    }
+    false
+}
+
+// Reads the owner from a path under /run/media/<owner>/, or nothing.
+fn OwnerOf(root String) String {
+    const clean = cleanPath(root)
+    if !hasPrefix(clean, "/run/media/") return ""
+    const rest = texts.Slice(clean, 11, text.ByteLen(clean))
+    var index u64 = 0
+    while index < text.ByteLen(rest) {
+        if texts.ByteAt(rest, index) == 47 {
+            return texts.Slice(rest, 0, index)
+        }
+        index += 1
+    }
+    rest
+}

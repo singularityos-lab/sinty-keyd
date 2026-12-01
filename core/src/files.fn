@@ -226,12 +226,12 @@ fn WriteFileMode(path String, data bytes.Bytes, mode u32) Result<void, String> {
     .Ok
 }
 
-// Lists the names in a directory sorted, as Go's os.ReadDir does; an
-// empty list when it cannot be read.
-fn SortedNames(directory String) texts.List {
+// Lists the names in a directory sorted, as Go's os.ReadDir does, or
+// nothing when it cannot be read.
+fn ReadNames(directory String) Option<texts.List> {
     var names = texts.NewList()
     const opened = fs.OpenDir(directory) else {
-        return names
+        return .None
     }
     var reader = opened
     while true {
@@ -250,7 +250,16 @@ fn SortedNames(directory String) texts.List {
         // A listing that would not close was read all the same.
         Err(problem): {}
     }
-    names.Sorted()
+    .Some(names.Sorted())
+}
+
+// Lists the names in a directory sorted, as Go's os.ReadDir does; an
+// empty list when it cannot be read.
+fn SortedNames(directory String) texts.List {
+    match ReadNames(directory) {
+        Some(names): names
+        None: texts.NewList()
+    }
 }
 
 // Overwrites every file of a scratch directory with zeros, then removes

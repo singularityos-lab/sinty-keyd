@@ -1,0 +1,124 @@
+package sinty.key
+
+import linux
+import std.bytes
+import std.text
+import texts
+
+fn octalDigit(code u64) bool {
+    code >= 48 && code <= 55
+}
+
+// Undoes the octal escapes the kernel writes in mount points, as the Go
+// original does. Bytes that do not make UTF-8 become U+FFFD.
+fn UnescapeMount(path String) String {
+    if !text.Contains(path, "\\") return text.Copy(path)
+    const size = text.ByteLen(path)
+    const made = bytes.NewBuilder(size) else {
+        return text.Copy(path)
+    }
+    var out = made
+    var index u64 = 0
+    while index < size {
+        var code = texts.ByteAt(path, index)
+        var step u64 = 1
+        if code == 92 && index + 3 < size {
+            const value = octalValue(path, index + 1)
+            if value >= 0 {
+                const byte = u64.From(value) else {
+                    return text.Copy(path)
+                }
+                code = byte
+                step = 4
+            }
+        }
+        out.WriteByte(code) else {
+            return text.Copy(path)
+        }
+        index += step
+    }
+    const done = out.Finish() else {
+        return text.Copy(path)
+    }
+    texts.Lossy(done)
+}
+
+// Reads three octal digits that make a byte, or -1.
+fn octalValue(path String, from u64) i64 {
+    var value u64 = 0
+    var index = from
+    while index < from + 3 {
+        const code = texts.ByteAt(path, index)
+        if !octalDigit(code) return 0 - 1
+        value = value * 8 + code - 48
+        index += 1
+    }
+    if value > 255 return 0 - 1
+    const signed = i64.From(value) else {
+        return 0 - 1
+    }
+    signed
+}
+
+fn readMountTable(path String) Result<texts.List, String> {
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
+        return .Err(PathFailure("open", path, error))
+    }
+    .Ok(texts.Split(texts.Lossy(data), 10))
+}
+
+// Lists every mount point of a mount table.
+fn mountPoints(path String) Result<texts.List, String> {
+    const lines = readMountTable(path) else reason {
+        return .Err(reason)
+    }
+    var out = texts.NewList()
+    var index = 0
+    while index < lines.Len() {
+        const fields = texts.Fields(lines.At(index))
+        index += 1
+        if fields.Len() > 4 {
+            out.Append(UnescapeMount(fields.At(4)))
+        }
+    }
+    .Ok(out)
+}
+
+// Reports whether a root is still on a removable drive: the nearest
+// mount point above it must lie strictly under one of the media roots.
+fn StillMounted(root String, points texts.List, roots texts.List) bool {
+    var path = cleanPath(root)
+    while true {
+        if points.Contains(path) return underMedia(path, roots)
+        if path == "/" || path == "." return false
+        path = directoryOf(path)
+    }
+    false
+}
+
+methods Service {
+    // Locks every open Key whose drive is no longer mounted.
+    fn Prune(&self) void {
+        const points = mountPoints(self.config.MountInfo) else {
+            return
+        }
+        var changed = false
+        var index = self.opened.roots.Len()
+        while index > 0 {
+            index -= 1
+            const root = text.Copy(self.opened.roots.At(index))
+            if StillMounted(root, points, self.config.Mounts) continue
+            const data = join(root, DataDir())
+            const id = text.Copy(self.opened.ids.At(index))
+            // The Go original drops the key whether or not removing it
+            // worked: the drive is gone.
+            discard self.crypt.RemoveKey(data, id)
+            self.opened.remove(index)
+            changed = true
+            logLine(root + ": drive removed, Key locked")
+        }
+        if changed {
+            self.publish()
+        }
+    }
+}

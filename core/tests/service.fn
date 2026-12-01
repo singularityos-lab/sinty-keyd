@@ -1,0 +1,236 @@
+package sinty.key
+
+import linux
+import std.bytes
+import std.text
+import texts
+
+fn absolute(path String) String {
+    const found = linux.ResolvePath(path) else {
+        panic("cannot resolve " + path)
+    }
+    found
+}
+
+// A service on a media directory holding one drive, KEY, with a fake
+// TPM and fake fscrypt keys kept in a state directory.
+struct setting {
+    media String
+    drive String
+    state String
+    sys String
+}
+
+fn settingFor(name String) setting {
+    const base = absolute(freshRoot("service-" + name))
+    const media = base + "/media"
+    const drive = media + "/KEY"
+    MakeAll(drive, 493) else reason {
+        panic(reason)
+    }
+    MakeAll(base + "/state", 448) else reason {
+        panic(reason)
+    }
+    MakeAll(base + "/sys", 448) else reason {
+        panic(reason)
+    }
+    setting {
+        media = media
+        drive = drive
+        state = base + "/state"
+        sys = base + "/sys"
+    }
+}
+
+fn serviceFor(place setting, trust String) own Service {
+    var config = DefaultConfig()
+    var mounts = texts.NewList()
+    mounts.Append(place.media + "/")
+    config.Mounts = mounts
+    config.SysRoot = text.Copy(place.sys)
+    config.TrustFile = text.Copy(trust)
+    NewService(
+        $config,
+        NewFakeTPM("pc-a"),
+        true,
+        NewFakeCrypt(place.state),
+        NewFakeMounter(place.state, ""),
+        NewFakeBadges(place.state)
+    )
+}
+
+fn failureName(result Result<void, Failure>) String {
+    match result {
+        Ok: ""
+        Err(problem): text.Copy(problem.Name)
+    }
+}
+
+fn textFailure(result Result<String, Failure>) String {
+    match result {
+        Ok(value): ""
+        Err(problem): text.Copy(problem.Name)
+    }
+}
+
+fn textOf(result Result<String, Failure>) String {
+    match result {
+        Ok(value): text.Copy(value)
+        Err(problem): panic(problem.Name + ": " + problem.Text)
+    }
+}
+
+fn keyOf(place setting) String {
+    StateValue(place.state + "/keys", place.drive + "/Data")
+}
+
+fn policyOf(place setting) String {
+    StateValue(place.state + "/policies", place.drive + "/Data")
+}
+
+test "a Key is made, locked, opened, remembered, recovered and forgotten" {
+    const place = settingFor("life")
+    var keys = NewSoftKeys()
+    var daemon = serviceFor(place, "")
+    const escape = place.media + "/escape"
+    must(linux.SymbolicLink("/etc", escape), "symlink")
+    expect(textFailure(daemon.Create(&keys, place.media, "482915")) == "NotAllowed")
+    expect(textFailure(daemon.Create(&keys, "/etc", "482915")) == "NotAllowed")
+    expect(textFailure(daemon.Create(&keys, escape, "482915")) == "NotAllowed")
+    match daemon.Inspect(place.drive) {
+        Ok(shape): expect(false)
+        Err(problem): expect(problem.Name == "NotAKey")
+    }
+    const code = textOf(daemon.Create(&keys, place.drive, "482915"))
+    expect(text.ByteLen(code) == 29)
+    expect(keyOf(place) != "" && policyOf(place) == keyOf(place))
+    expect(textFailure(daemon.Create(&keys, place.drive, "482915")) == "Exists")
+    expect(failureName(daemon.Lock(place.drive)) == "" && keyOf(place) == "")
+    expect(textFailure(daemon.Unlock(&keys, place.drive, "111111")) == "WrongPin")
+    expect(textOf(daemon.Unlock(&keys, place.drive, "482915")) == "guest")
+    expect(failureName(daemon.Remember(&keys, place.drive, "482915", "")) == "")
+    const inspected = daemon.Inspect(place.drive) else problem {
+        panic(problem.Text)
+    }
+    expect(inspected.Signature == "sssa(sssxb)")
+    const key = reopen(place.drive)
+    expect(key.Header.Level == "base" && key.Header.Slots.Len() == 1)
+    expect(key.Header.Slots.Name.At(0) == "Computer")
+    expect(key.Header.Slots.Firmware.At(0) == "generic")
+    expect(failureName(daemon.Lock(place.drive)) == "")
+    expect(textOf(daemon.Unlock(&keys, place.drive, "482915")) == "trusted")
+    expect(failureName(daemon.ChangePin(&keys, place.drive, "482915", "12")) == "ShortPin")
+    const wrong = "00000-00000-00000-00000-00000"
+    expect(failureName(daemon.Recover(place.drive, wrong, "735190")) == "WrongCode")
+    expect(failureName(daemon.Recover(place.drive, code, "735190")) == "")
+    expect(failureName(daemon.Lock(place.drive)) == "")
+    expect(textOf(daemon.Unlock(&keys, place.drive, "735190")) == "trusted")
+    const pc = text.Copy(key.Header.Slots.PC.At(0))
+    expect(failureName(daemon.Forget(&keys, place.drive, "735190", pc)) == "")
+    expect(failureName(daemon.Forget(&keys, place.drive, "735190", pc)) == "NotRemembered")
+}
+
+test "a Key whose drive is gone is locked" {
+    const place = settingFor("prune")
+    var keys = NewSoftKeys()
+    var daemon = serviceFor(place, "")
+    const info = place.state + "/mountinfo"
+    const line = "36 25 8:1 / / rw - vfat /dev/sdb1 rw\n36 25 8:1 / "
+    writeMode(info, bytesOf(line + place.drive + " rw - vfat /dev/sdb1 rw\n"), 420)
+    daemon.config.MountInfo = text.Copy(info)
+    discard textOf(daemon.Create(&keys, place.drive, "482915"))
+    daemon.Prune()
+    expect(daemon.Unlocked().Len() == 1 && keyOf(place) != "")
+    const other = place.media + "/OTHER rw - vfat /dev/sdb1 rw\n"
+    writeMode(info, bytesOf(line + other), 420)
+    daemon.Prune()
+    expect(daemon.Unlocked().Len() == 0 && keyOf(place) == "")
+}
+
+test "a Key stays mounted only on a removable mount" {
+    var roots = texts.NewList()
+    roots.Append("/run/media/")
+    var points = texts.NewList()
+    points.Append("/")
+    points.Append("/run/media/alex/KEY")
+    expect(StillMounted("/run/media/alex/KEY", points, roots))
+    expect(!StillMounted("/run/media/alex/GONE", points, roots))
+    expect(UnescapeMount("/run/media/alex/MY\\040KEY") == "/run/media/alex/MY KEY")
+}
+
+test "the owner is read from the media path" {
+    expect(OwnerOf("/run/media/alex/KEY") == "alex")
+    expect(OwnerOf("/run/media/alex") == "alex")
+    expect(OwnerOf("/media/KEY") == "")
+    expect(OwnerOf("/mnt/x") == "")
+}
+
+fn deviceCount(daemon Service) i32 {
+    const shape = daemon.Devices()
+    const list = daemon.loadTrust()
+    expect(shape.Signature == "a(sssxx)")
+    list.len()
+}
+
+test "a remembered Key is trusted until it is revoked" {
+    const place = settingFor("trust")
+    var keys = NewSoftKeys()
+    const trust = place.state + "/trusted.json"
+    var daemon = serviceFor(place, trust)
+    discard textOf(daemon.Create(&keys, place.drive, "482915"))
+    expect(deviceCount(daemon) == 0)
+    expect(failureName(daemon.Remember(&keys, place.drive, "482915", "")) == "")
+    const list = daemon.loadTrust()
+    expect(list.len() == 1 && list.kind.At(0) == KindKey())
+    expect(list.name.At(0) == "KEY" && list.addedAt(0) != 0)
+    const id = text.Copy(list.id.At(0))
+    expect(failureName(daemon.Lock(place.drive)) == "")
+    expect(textOf(daemon.Unlock(&keys, place.drive, "482915")) == "trusted")
+    expect(failureName(daemon.Revoke(KindKey(), "nope")) == "Unknown")
+    expect(failureName(daemon.Revoke(KindKey(), id)) == "")
+    expect(deviceCount(daemon) == 0)
+    expect(failureName(daemon.Lock(place.drive)) == "")
+    expect(textFailure(daemon.Unlock(&keys, place.drive, "482915")) == "Copy")
+}
+
+test "forgetting this computer stops trusting the Key" {
+    const place = settingFor("forget")
+    var keys = NewSoftKeys()
+    const trust = place.state + "/trusted.json"
+    var daemon = serviceFor(place, trust)
+    discard textOf(daemon.Create(&keys, place.drive, "482915"))
+    expect(failureName(daemon.Remember(&keys, place.drive, "482915", "")) == "")
+    const here = daemon.here()
+    expect(failureName(daemon.Forget(&keys, place.drive, "482915", here)) == "")
+    expect(deviceCount(daemon) == 0)
+}
+
+test "the trusted list is written as Go writes it" {
+    var list = noTrust()
+    list.add("key", "b", "KEY", 7, 10, 20)
+    list.add("identity", "a", "phone", 0, 1, 2)
+    list.sort()
+    const written = list.encoded() else reason {
+        panic(reason)
+    }
+    const wanted = "[\n  {\n    \"kind\": \"identity\",\n    \"id\": \"a\",\n" +
+        "    \"name\": \"phone\",\n    \"added\": 1,\n    \"last\": 2\n  },\n" +
+        "  {\n    \"kind\": \"key\",\n    \"id\": \"b\",\n    \"name\": \"KEY\",\n" +
+        "    \"counter\": 7,\n    \"added\": 10,\n    \"last\": 20\n  }\n]"
+    expect(written == wanted)
+    const back = parseTrust(bytesOf(written))
+    expect(back.len() == 2 && back.counterAt(1) == 7 && back.lastAt(0) == 2)
+    expect(parseTrust(bytesOf("{}")).len() == 0)
+    expect(parseTrust(bytesOf("[{\"counter\": \"x\"}]")).len() == 0)
+}
+
+fn bytesOf(value String) own bytes.Bytes {
+    bytes.FromText(value)
+}
+
+fn must(result Result<void, linux.Error>, what String) void {
+    match result {
+        Ok: {}
+        Err(error): panic(what)
+    }
+}

@@ -1,0 +1,276 @@
+package sinty.key
+
+import busservice
+import linux
+import std.collections
+import std.text
+import texts
+
+// What the service is set up with. Empty texts take the defaults of the
+// Go original.
+struct Config {
+    // Lists the directories removable drives are mounted under, each
+    // ending in a slash.
+    Mounts texts.List
+    // Names the root the system directories are found under.
+    SysRoot String
+    // Names the directory of cached release images.
+    CacheDir String
+    // Names the mount table.
+    MountInfo String
+    // Names the file of trusted devices, or nothing to keep none.
+    TrustFile String
+    // Names where drives are mounted for a look.
+    PeekDir String
+    // Lists the users besides root that may attach a Key.
+    AttachUsers texts.List
+    // Names the badge policy file.
+    BadgePolicy String
+    // Counts the milliseconds a badge session waits for its Key.
+    BadgeGrace i64
+    // Names the update tool.
+    Updated String
+    // Names the rescue tool.
+    Rescue String
+    // Names the directory of the identity key.
+    IdentityDir String
+}
+
+// Returns a configuration with every default of the Go original.
+fn DefaultConfig() Config {
+    var mounts = texts.NewList()
+    mounts.Append("/run/media/")
+    mounts.Append("/media/")
+    Config {
+        Mounts = mounts
+        SysRoot = "/"
+        CacheDir = "/var/cache/sinty-keyd"
+        MountInfo = "/proc/self/mountinfo"
+        TrustFile = ""
+        PeekDir = "/run/sinty-keyd/peek"
+        AttachUsers = texts.NewList()
+        BadgePolicy = ""
+        BadgeGrace = 120000
+        Updated = "/usr/libexec/updated.real"
+        Rescue = "/usr/libexec/sinty-rescue"
+        IdentityDir = "/var/lib/sinty-keyd/identity"
+    }
+}
+
+// A signal or a property change waiting to be sent, in the order the Go
+// original sends them.
+struct Note {
+    // Tells a property change from a signal.
+    Property bool
+    // Names the property or the signal.
+    Name String
+    // Holds the new value, or the arguments of the signal.
+    Value busservice.Shape
+}
+
+// The Keys that are open, by root, with how each was opened and the
+// identifier of its fscrypt key.
+struct openKeys {
+    roots texts.List
+    modes texts.List
+    ids texts.List
+
+    fn find(self, root String) i32 {
+        self.roots.Find(root)
+    }
+
+    fn put(&self, root String, mode String, id String) void {
+        const index = self.find(root)
+        if index >= 0 {
+            self.remove(index)
+        }
+        self.roots.Append(text.Copy(root))
+        self.modes.Append(text.Copy(mode))
+        self.ids.Append(text.Copy(id))
+    }
+
+    fn remove(&self, index i32) void {
+        self.roots = self.roots.WithoutAt(index)
+        self.modes = self.modes.WithoutAt(index)
+        self.ids = self.ids.WithoutAt(index)
+    }
+
+    fn modeOf(self, root String) String {
+        const index = self.find(root)
+        if index < 0 return ""
+        text.Copy(self.modes.At(index))
+    }
+}
+
+// The Keys on removable drives, as the Present property lists them, in
+// parallel lists sorted by device.
+struct PresentKeys {
+    // Lists the device nodes.
+    Device texts.List
+    // Lists the Keys' IDs.
+    ID texts.List
+    // Lists the owners written in the Keys.
+    Owner texts.List
+    // Lists locked, copy, or how each was opened.
+    State texts.List
+
+    // Counts the Keys.
+    fn Len(self) i32 {
+        self.Device.Len()
+    }
+
+    // Returns a copy of the list.
+    fn Copy(self) PresentKeys {
+        var out = noPresentKeys()
+        var index = 0
+        while index < self.Len() {
+            out.Device.Append(text.Copy(self.Device.At(index)))
+            out.ID.Append(text.Copy(self.ID.At(index)))
+            out.Owner.Append(text.Copy(self.Owner.At(index)))
+            out.State.Append(text.Copy(self.State.At(index)))
+            index += 1
+        }
+        out
+    }
+
+    // Writes the list as the Present property carries it.
+    fn Shape(self) busservice.Shape {
+        var shape = busservice.NewShape("a(ssss)")
+        shape.Count(self.Len())
+        var index = 0
+        while index < self.Len() {
+            shape.Text(self.Device.At(index))
+            shape.Text(self.ID.At(index))
+            shape.Text(self.Owner.At(index))
+            shape.Text(self.State.At(index))
+            index += 1
+        }
+        shape
+    }
+}
+
+fn noPresentKeys() PresentKeys {
+    PresentKeys {
+        Device = texts.NewList()
+        ID = texts.NewList()
+        Owner = texts.NewList()
+        State = texts.NewList()
+    }
+}
+
+// The Sinty Key service.
+struct Service {
+    config Config
+    tpm own TPM
+    hasTPM bool
+    crypt own Crypt
+    mounter own Mounter
+    badges own Badges
+    session badgeSession
+    opened openKeys
+    present PresentKeys
+    notes own collections.Queue<Note>
+    exported bool
+    syncing bool
+
+    // Reports whether a TPM was given.
+    fn HasTPM(self) bool {
+        self.hasTPM
+    }
+
+    // Takes the next signal or property change waiting to be sent.
+    fn NextNote(&self) Option<Note> {
+        self.notes.Dequeue()
+    }
+
+    // Starts keeping notes for the bus: the Go original sends nothing
+    // before its object is exported.
+    fn Exported(&self) void {
+        self.exported = true
+    }
+
+    fn note(
+        &self,
+        property bool,
+        name String,
+        $value busservice.Shape
+    ) void {
+        if !self.exported return
+        self.notes.Enqueue(Note {
+            Property = property
+            Name = text.Copy(name)
+            Value = value
+        })
+    }
+
+    fn publish(&self) void {
+        const roots = self.opened.roots.Sorted()
+        var shape = busservice.NewShape("as")
+        shape.Count(roots.Len())
+        var index = 0
+        while index < roots.Len() {
+            shape.Text(roots.At(index))
+            index += 1
+        }
+        self.note(true, "Unlocked", $shape)
+    }
+
+    // Lists the roots of the open Keys, sorted.
+    fn Unlocked(self) texts.List {
+        self.opened.roots.Sorted()
+    }
+
+    fn here(&self) String {
+        if !self.hasTPM return ""
+        const found = self.tpm.Fingerprint() else {
+            return ""
+        }
+        found
+    }
+
+    // Resolves where a Key is, refusing anything that is not strictly
+    // inside one of the removable media directories.
+    fn place(self, root String) Result<String, Failure> {
+        const clean = cleanPath(root)
+        if !isAbsolute(clean) return .Err(placeRefused())
+        const real = linux.EvalSymlinks(clean) else reason {
+            return .Err(failed(reason))
+        }
+        if underMedia(real, self.config.Mounts) return .Ok(real)
+        .Err(placeRefused())
+    }
+}
+
+// Makes the service. Without a TPM, pass `NewNoTPM()` and false. The
+// security keys are passed to each call that needs them.
+fn NewService(
+    $config Config,
+    $tpm own TPM,
+    hasTPM bool,
+    $crypt own Crypt,
+    $mounter own Mounter,
+    $badges own Badges
+) own Service {
+    var settled = $config
+    if settled.BadgePolicy == "" {
+        settled.BadgePolicy = join(settled.SysRoot, "etc/sinty/key-badge")
+    }
+    own Service {
+        config = settled
+        tpm = tpm
+        hasTPM = hasTPM
+        crypt = crypt
+        mounter = mounter
+        badges = badges
+        session = noBadgeSession()
+        opened = openKeys {
+            roots = texts.NewList()
+            modes = texts.NewList()
+            ids = texts.NewList()
+        }
+        present = noPresentKeys()
+        notes = collections.NewQueue<Note>()
+        exported = false
+        syncing = false
+    }
+}

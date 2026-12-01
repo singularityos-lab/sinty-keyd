@@ -1,0 +1,275 @@
+package sinty.key
+
+import linux
+import std.bytes
+import std.format
+import std.fs
+import std.text
+import texts
+
+// Reads the lines of a state file, or none.
+fn stateLines(path String) texts.List {
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else {
+        return texts.NewList()
+    }
+    var out = texts.NewList()
+    const lines = texts.Split(texts.Lossy(data), 10)
+    var index = 0
+    while index < lines.Len() {
+        if lines.At(index) != "" {
+            out.Append(text.Copy(lines.At(index)))
+        }
+        index += 1
+    }
+    out
+}
+
+fn writeStateLines(path String, lines texts.List) void {
+    var content = ""
+    var index = 0
+    while index < lines.Len() {
+        content += lines.At(index) + "\n"
+        index += 1
+    }
+    // A test double that cannot keep its state fails the test that reads
+    // it.
+    discard WriteFileMode(path, bytes.FromText(content), 384)
+}
+
+// Finds the value kept for a key in a state file of tab-separated
+// lines, or nothing.
+fn StateValue(path String, key String) String {
+    const lines = stateLines(path)
+    var index = 0
+    while index < lines.Len() {
+        const parts = texts.Split(lines.At(index), 9)
+        index += 1
+        if parts.Len() > 1 && parts.At(0) == key {
+            return text.Copy(parts.At(1))
+        }
+    }
+    ""
+}
+
+// Keeps or drops the value for a key in a state file of tab-separated
+// lines; an empty value drops it.
+fn SetStateValue(path String, key String, value String) void {
+    const lines = stateLines(path)
+    var out = texts.NewList()
+    var index = 0
+    while index < lines.Len() {
+        const parts = texts.Split(lines.At(index), 9)
+        if parts.At(0) != key {
+            out.Append(text.Copy(lines.At(index)))
+        }
+        index += 1
+    }
+    if value != "" {
+        out.Append(key + "\t" + value)
+    }
+    writeStateLines(path, out)
+}
+
+// Lists the keys of a state file of tab-separated lines.
+fn StateKeys(path String) texts.List {
+    const lines = stateLines(path)
+    var out = texts.NewList()
+    var index = 0
+    while index < lines.Len() {
+        out.Append(text.Copy(texts.Split(lines.At(index), 9).At(0)))
+        index += 1
+    }
+    out
+}
+
+// An fscrypt stand-in for tests: it keeps the key and the policy of each
+// directory in files of a state directory, `keys` and `policies`.
+struct FakeCrypt implements Crypt {
+    // Names the state directory.
+    State String
+
+    fn AddKey(
+        &self,
+        directory String,
+        raw bytes.Bytes
+    ) Result<String, String> {
+        const head = raw.Slice(0, 4) else {
+            return .Err("fscrypt keys are 64 bytes")
+        }
+        const id = texts.Hex(head)
+        SetStateValue(self.State + "/keys", directory, id)
+        .Ok(id)
+    }
+
+    fn RemoveKey(&self, directory String, id String) Result<void, String> {
+        const path = self.State + "/keys"
+        if StateValue(path, directory) != id return .Err("not added")
+        SetStateValue(path, directory, "")
+        .Ok
+    }
+
+    fn SetPolicy(&self, directory String, id String) Result<void, String> {
+        SetStateValue(self.State + "/policies", directory, id)
+        .Ok
+    }
+}
+
+// Makes an fscrypt stand-in that keeps its state in a directory.
+fn NewFakeCrypt(state String) own FakeCrypt {
+    own FakeCrypt { State = text.Copy(state) }
+}
+
+fn copyFakeTree(from String, to String) Result<void, String> {
+    MakeAll(to, 511) else reason {
+        return .Err(reason)
+    }
+    const names = SortedNames(from)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        const source = from + "/" + name
+        const target = to + "/" + name
+        const found = linux.LinkStatus(source) else error {
+            return .Err(PathFailure("lstat", source, error))
+        }
+        if found.IsDirectory() {
+            copyFakeTree(source, target) else reason {
+                return .Err(reason)
+            }
+            continue
+        }
+        if found.IsSymbolicLink() {
+            const link = linux.ReadLink(source) else error {
+                return .Err(PathFailure("readlink", source, error))
+            }
+            linux.SymbolicLink(link, target) else error {
+                return .Err(PathFailure("symlink", target, error))
+            }
+            continue
+        }
+        const mode u32 = 438 | (found.Mode & 73)
+        linux.CopyFile(source, target, mode) else error {
+            return .Err(PathFailure("open", target, error))
+        }
+    }
+    .Ok
+}
+
+fn emptyDirectory(directory String) Result<void, String> {
+    const names = SortedNames(directory)
+    var index = 0
+    while index < names.Len() {
+        const path = directory + "/" + names.At(index)
+        index += 1
+        match fs.RemoveTree(path, 4096, 64) {
+            Ok: {}
+            Err(problem): {
+                return .Err("remove " + path)
+            }
+        }
+    }
+    .Ok
+}
+
+// A mount stand-in for tests, as the Go tests' fakeMounter: mounting
+// copies the tree of a disk onto the directory, unmounting empties it.
+// Its state directory holds `disks` (device name, source tree), `numbers`
+// (device name, major:minor), `mounts` (directory, source tree) and
+// `readonly` (directory, yes or no). A writable mount is added to the
+// mount table named by `info` when there is one.
+struct FakeMounter implements Mounter {
+    // Names the state directory.
+    State String
+    // Names the mount table to add writable mounts to, or nothing.
+    Info String
+
+    fn Mount(
+        &self,
+        device String,
+        directory String,
+        options String,
+        readOnly bool
+    ) Result<void, MountError> {
+        const name = baseName(device)
+        const source = StateValue(self.State + "/disks", name)
+        if source == "" return .Err(mountError("no filesystem", 0))
+        copyFakeTree(source, directory) else reason {
+            return .Err(mountError(reason, 0))
+        }
+        var flag = "no"
+        if readOnly {
+            flag = "yes"
+        }
+        SetStateValue(self.State + "/readonly", directory, flag)
+        SetStateValue(self.State + "/mounts", directory, source)
+        if readOnly || self.Info == "" return .Ok
+        const number = StateValue(self.State + "/numbers", name)
+        const point = texts.Replace(directory, " ", "\\040")
+        const line = "40 1 " + number + " / " + point + " rw - ext4 " +
+            device + " rw\n"
+        const current = linux.ReadRange(self.Info, 0, linux.MaxRange()) else {
+            return .Err(mountError("cannot read " + self.Info, 0))
+        }
+        const content = texts.Lossy(current) + line
+        WriteFileMode(self.Info, bytes.FromText(content), 420) else reason {
+            return .Err(mountError(reason, 0))
+        }
+        .Ok
+    }
+
+    fn Unmount(&self, directory String) Result<void, MountError> {
+        const path = self.State + "/mounts"
+        if StateValue(path, directory) == "" {
+            return .Err(mountError("not mounted", 0))
+        }
+        SetStateValue(path, directory, "")
+        emptyDirectory(directory) else reason {
+            return .Err(mountError(reason, 0))
+        }
+        .Ok
+    }
+}
+
+// Makes a mount stand-in that keeps its state in a directory.
+fn NewFakeMounter(state String, info String) own FakeMounter {
+    own FakeMounter { State = text.Copy(state) Info = text.Copy(info) }
+}
+
+// A badge stand-in for tests: the system counts as verified unless the
+// state directory holds a file `unverified`, and every home mapping is
+// added to the file `maps` as source, target, user and group.
+struct FakeBadges implements Badges {
+    // Names the state directory.
+    State String
+
+    fn Verify(&self, sysroot String) Result<void, BadgeError> {
+        match linux.Status(self.State + "/unverified") {
+            Ok(found): .Err(.Unverified(""))
+            Err(error): .Ok
+        }
+    }
+
+    fn MapHome(
+        &self,
+        source String,
+        target String,
+        diskUser u32,
+        diskGroup u32,
+        user u32,
+        group u32
+    ) Result<void, String> {
+        var lines = stateLines(self.State + "/maps")
+        lines.Append(
+            source + "\t" + target + "\t" + format.U32(user) + "\t" +
+            format.U32(group)
+        )
+        writeStateLines(self.State + "/maps", lines)
+        .Ok
+    }
+}
+
+// Makes a badge stand-in that keeps its state in a directory.
+fn NewFakeBadges(state String) own FakeBadges {
+    own FakeBadges { State = text.Copy(state) }
+}

@@ -1,0 +1,302 @@
+package sinty.key
+
+import busservice
+import std.bytes
+import std.text
+import texts
+
+fn directoryEmpty(directory String) bool {
+    SortedNames(directory).Len() == 0
+}
+
+methods Service {
+    fn openKey(self, root String) Result<Key, Failure> {
+        const found = OpenKey(root) else error {
+            return .Err(KeyFailure(error))
+        }
+        .Ok(found)
+    }
+
+    // Tells what a Key is: its ID, level, how it is open, and the
+    // computers that remember it, as Inspect answers: sssa(sssxb).
+    fn Inspect(&self, root String) Result<busservice.Shape, Failure> {
+        const real = self.place(root) else problem {
+            return .Err(problem)
+        }
+        const key = self.openKey(real) else problem {
+            return .Err(problem)
+        }
+        const mode = self.opened.modeOf(real)
+        const here = self.here()
+        var shape = busservice.NewShape("sssa(sssxb)")
+        shape.Text(key.Header.ID)
+        shape.Text(key.Header.Level)
+        shape.Text(mode)
+        shape.Count(key.Header.Slots.Len())
+        var index = 0
+        while index < key.Header.Slots.Len() {
+            shape.Text(key.Header.Slots.PC.At(index))
+            shape.Text(key.Header.Slots.Name.At(index))
+            shape.Text(key.Header.Slots.Firmware.At(index))
+            shape.Number(unixOf(key.Header.Slots.LastUsed.At(index)))
+            shape.Flag(key.Header.Slots.PC.At(index) == here)
+            index += 1
+        }
+        .Ok(shape)
+    }
+
+    // Opens the data of a Key with its master key: adds the data key to
+    // the file system and, on an empty directory, sets its policy.
+    fn unlock(
+        &self,
+        root String,
+        master bytes.Bytes,
+        mode String
+    ) Result<void, Failure> {
+        const raw = DataKey(master)
+        const data = join(root, DataDir())
+        MakeAll(data, 448) else reason {
+            return .Err(failed(reason))
+        }
+        const id = self.crypt.AddKey(data, raw) else reason {
+            return .Err(failed(reason))
+        }
+        if directoryEmpty(data) {
+            match self.crypt.SetPolicy(data, id) {
+                Ok: {}
+                Err(reason): {
+                    if reason != "file exists" {
+                        logLine(data + ": encryption policy: " + reason)
+                    }
+                }
+            }
+        }
+        self.opened.put(root, mode, id)
+        self.publish()
+        .Ok
+    }
+
+    // Makes a new Key on a drive and opens it; returns the recovery code.
+    fn Create(&self, &keys SecurityKeys, root String, pin String) Result<String, Failure> {
+        const real = self.place(root) else problem {
+            return .Err(problem)
+        }
+        const made = CreateFor(real, pin, OwnerOf(real)) else error {
+            return .Err(KeyFailure(error))
+        }
+        var created = made
+        var none = NewNoTPM()
+        const opened = created.Key.Unlock(&none, &keys, pin) else error {
+            return .Err(KeyFailure(error))
+        }
+        self.unlock(real, opened.Master, opened.Mode) else problem {
+            return .Err(problem)
+        }
+        .Ok(text.Copy(created.Code))
+    }
+
+    // Opens a Key with its PIN and returns how it was opened.
+    fn Unlock(&self, &keys SecurityKeys, root String, pin String) Result<String, Failure> {
+        const real = self.place(root) else problem {
+            return .Err(problem)
+        }
+        const mode = self.opened.modeOf(real)
+        if self.opened.find(real) >= 0 return .Ok(mode)
+        const found = self.openKey(real) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        const opened = key.Unlock(&self.tpm, &keys, pin) else error {
+            return .Err(KeyFailure(error))
+        }
+        self.unlock(real, opened.Master, opened.Mode) else problem {
+            return .Err(problem)
+        }
+        if opened.Mode == Trusted() {
+            self.seen(KindKey(), key.Header.ID)
+        }
+        .Ok(text.Copy(opened.Mode))
+    }
+
+    // Closes an open Key: its data key leaves the file system.
+    fn Lock(&self, root String) Result<void, Failure> {
+        const real = self.place(root) else problem {
+            return .Err(problem)
+        }
+        const index = self.opened.find(real)
+        if index < 0 return .Ok
+        const data = join(real, DataDir())
+        const id = text.Copy(self.opened.ids.At(index))
+        self.crypt.RemoveKey(data, id) else reason {
+            return .Err(failed(reason))
+        }
+        self.opened.remove(index)
+        self.publish()
+        .Ok
+    }
+
+    fn keyAt(self, root String) Result<Key, Failure> {
+        const real = self.place(root) else problem {
+            return .Err(problem)
+        }
+        self.openKey(real)
+    }
+
+    // Lets this computer open a Key with the PIN alone, through its TPM.
+    fn Remember(
+        &self,
+        &keys SecurityKeys,
+        root String,
+        pin String,
+        name String
+    ) Result<void, Failure> {
+        if !self.hasTPM {
+            return .Err(failure("NoTpm", "this computer has no TPM"))
+        }
+        var called = text.Copy(name)
+        if texts.TrimSpace(name) == "" {
+            called = ComputerName(self.config.SysRoot)
+        }
+        const found = self.keyAt(root) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        const family = FirmwareFamily(self.config.SysRoot)
+        key.Remember(&self.tpm, &keys, pin, called, family) else error {
+            return .Err(KeyFailure(error))
+        }
+        const here = self.tpm.Fingerprint() else {
+            return .Ok
+        }
+        const index = key.Header.Slots.Find(here)
+        if index >= 0 {
+            const counter = key.Header.Slots.CounterAt(index)
+            self.trust(KindKey(), key.Header.ID, baseName(key.Root), counter)
+        }
+        .Ok
+    }
+
+    // Makes a Key forget a computer.
+    fn Forget(&self, &keys SecurityKeys, root String, pin String, pc String) Result<void, Failure> {
+        const found = self.keyAt(root) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        key.Forget(&self.tpm, &keys, pin, pc) else error {
+            return .Err(KeyFailure(error))
+        }
+        if self.hasTPM && self.here() == pc && pc != "" {
+            self.untrust(KindKey(), key.Header.ID)
+        }
+        .Ok
+    }
+
+    // Changes the PIN of a Key.
+    fn ChangePin(
+        &self,
+        &keys SecurityKeys,
+        root String,
+        old String,
+        pin String
+    ) Result<void, Failure> {
+        const found = self.keyAt(root) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        key.ChangePIN(&self.tpm, &keys, old, pin) else error {
+            return .Err(KeyFailure(error))
+        }
+        .Ok
+    }
+
+    // Sets a new PIN with the recovery code.
+    fn Recover(
+        &self,
+        root String,
+        code String,
+        pin String
+    ) Result<void, Failure> {
+        const found = self.keyAt(root) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        key.Recover(&self.tpm, code, pin) else error {
+            return .Err(KeyFailure(error))
+        }
+        .Ok
+    }
+
+    // Lists the security keys of a Key as SecurityKeys answers: a(ssx).
+    fn SecurityKeys(self, root String) Result<busservice.Shape, Failure> {
+        const key = self.keyAt(root) else problem {
+            return .Err(problem)
+        }
+        var shape = busservice.NewShape("a(ssx)")
+        shape.Count(key.Header.Factors.Len())
+        var index = 0
+        while index < key.Header.Factors.Len() {
+            shape.Text(key.Header.Factors.ID.At(index))
+            shape.Text(key.Header.Factors.Name.At(index))
+            shape.Number(unixOf(key.Header.Factors.Added.At(index)))
+            index += 1
+        }
+        .Ok(shape)
+    }
+
+    // Adds a security key to a Key and returns its ID in hexadecimal.
+    fn AddSecurityKey(
+        &self,
+        &keys SecurityKeys,
+        root String,
+        pin String,
+        name String,
+        devicePin String
+    ) Result<String, Failure> {
+        const found = self.keyAt(root) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        const id = key.AddFactor(&self.tpm, &keys, pin, name, devicePin) else error {
+            return .Err(KeyFailure(error))
+        }
+        .Ok(texts.Hex(id))
+    }
+
+    // Removes a security key from a Key.
+    fn RemoveSecurityKey(
+        &self,
+        &keys SecurityKeys,
+        root String,
+        pin String,
+        id String
+    ) Result<void, Failure> {
+        const raw = texts.FromHex(id) else {
+            return .Err(KeyFailure(.NoFactor))
+        }
+        const found = self.keyAt(root) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        key.RemoveFactor(&self.tpm, &keys, pin, raw) else error {
+            return .Err(KeyFailure(error))
+        }
+        .Ok
+    }
+
+    // Drops every security key of a Key with its recovery code.
+    fn RecoverWithoutSecurityKeys(
+        &self,
+        root String,
+        code String,
+        pin String
+    ) Result<void, Failure> {
+        const found = self.keyAt(root) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        key.RecoverWithoutFactors(&self.tpm, code, pin) else error {
+            return .Err(KeyFailure(error))
+        }
+        .Ok
+    }
+}

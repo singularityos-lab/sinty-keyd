@@ -1,0 +1,477 @@
+package sinty.key
+
+import busservice
+import linux
+import std.format
+import std.text
+import texts
+import users
+
+// Checks the system and maps homes for badge sessions.
+contract Badges {
+    // Checks that this computer runs a verified system.
+    fn Verify(&self, sysroot String) Result<void, BadgeError>
+    // Mounts a home with its owner on the disk shown as another user.
+    fn MapHome(
+        &self,
+        source String,
+        target String,
+        diskUser u32,
+        diskGroup u32,
+        user u32,
+        group u32
+    ) Result<void, String>
+}
+
+// The checks and mounts of the running system.
+struct SystemBadges implements Badges {
+    // Holds nothing; the kernel keeps the mounts.
+    unused bool
+
+    fn Verify(&self, sysroot String) Result<void, BadgeError> {
+        BadgeVerified(sysroot)
+    }
+
+    fn MapHome(
+        &self,
+        source String,
+        target String,
+        diskUser u32,
+        diskGroup u32,
+        user u32,
+        group u32
+    ) Result<void, String> {
+        MountMappedHome(source, target, diskUser, diskGroup, user, group)
+    }
+}
+
+// Returns the checks and mounts of the running system.
+fn NewSystemBadges() own SystemBadges {
+    own SystemBadges { unused = false }
+}
+
+fn badgeOff() Failure {
+    const off = "this computer does not open sessions from a Sinty Key"
+    failure("Disabled", off)
+}
+
+fn badgeBusy() Failure {
+    failure("Busy", "a session from a Sinty Key is already open")
+}
+
+fn noBadge() Failure {
+    failed("no session from a Sinty Key is open")
+}
+
+fn badgeFailure(error BadgeError) Failure {
+    match error {
+        Unverified(detail): failure("Unverified", DescribeBadge(error))
+        _: failed(DescribeBadge(error))
+    }
+}
+
+fn badgeUID() u32 {
+    61000
+}
+
+// The account a badge session logs in as and its one-time ticket.
+struct BadgeTicket {
+    // Names the account.
+    User String
+    // Holds the ticket.
+    Ticket String
+}
+
+// The badge session that is open, if any.
+struct badgeSession {
+    active bool
+    id String
+    device String
+    root String
+    removed bool
+    // Holds when the grace for a removed Key ends, in monotonic
+    // microseconds, or 0.
+    deadline u64
+}
+
+fn noBadgeSession() badgeSession {
+    badgeSession {
+        active = false
+        id = ""
+        device = ""
+        root = ""
+        removed = false
+        deadline = 0
+    }
+}
+
+// Where a Key's home is and who owns its data on the disk.
+struct badgeHomeOf {
+    home String
+    user u32
+    group u32
+}
+
+fn badgeHome(root String) Result<badgeHomeOf, String> {
+    const data = join(root, DataDir())
+    const owner = linux.Owner(data) else error {
+        return .Err(PathFailure("stat", data, error))
+    }
+    const home = join(data, "Home")
+    MakeAll(home, 448) else reason {
+        return .Err(reason)
+    }
+    const user = i64.From(owner.User)
+    const group = i64.From(owner.Group)
+    linux.ChangeLinkOwner(home, user, group) else error {
+        return .Err(PathFailure("lchown", home, error))
+    }
+    .Ok(badgeHomeOf { home = home user = owner.User group = owner.Group })
+}
+
+methods Service {
+    fn badgeDir(self) String {
+        join(self.config.SysRoot, "run/sinty-badge")
+    }
+
+    fn badgeRoot(self) String {
+        join(self.config.SysRoot, "run/media/" + BadgeUser() + "/Key")
+    }
+
+    fn badgeTarget(self) String {
+        join(self.config.SysRoot, BadgeHome())
+    }
+
+    // Reports whether this computer opens sessions from a Sinty Key.
+    fn BadgeAllowed(self) bool {
+        BadgeAllowed(self.config.BadgePolicy)
+    }
+
+    // Names the Key of the open badge session, or nothing.
+    fn BadgeKey(self) String {
+        if !self.session.active return ""
+        text.Copy(self.session.id)
+    }
+
+    fn admin(self, caller i64) bool {
+        if caller < 0 return false
+        if caller == 0 return true
+        const person = users.LookupId(format.I64(caller)) else {
+            return false
+        }
+        const groups = match users.GroupIds(person) {
+            Ok(found): found
+            Err(reason): texts.NewList()
+        }
+        const names = texts.Fields("wheel sudo admin")
+        var index = 0
+        while index < names.Len() {
+            const name = names.At(index)
+            index += 1
+            match users.LookupGroup(name) {
+                Ok(group): {
+                    if groups.Contains(group.Gid) return true
+                }
+                Err(reason): {}
+            }
+        }
+        false
+    }
+
+    // Allows or forbids badge sessions; only for an administrator.
+    fn SetBadgeAllowed(&self, caller i64, on bool) Result<void, Failure> {
+        if !self.admin(caller) {
+            const refused = "only an administrator can change this"
+            return .Err(failure("NotAllowed", refused))
+        }
+        SetBadgeAllowed(self.config.BadgePolicy, on) else error {
+            return .Err(failed(DescribeBadge(error)))
+        }
+        var shape = busservice.NewShape("b")
+        shape.Flag(on)
+        self.note(true, "BadgeAllowed", $shape)
+        .Ok
+    }
+
+    // Opens a session for the owner of a Key at the login screen. Returns
+    // the account to log in as and a one-time ticket.
+    fn Badge(
+        &self,
+        &keys SecurityKeys,
+        caller i64,
+        device String,
+        pin String
+    ) Result<BadgeTicket, Failure> {
+        if caller < 0 || !self.attachAllowed(caller) {
+            const refused = "only the login screen can open a session from a Key"
+            return .Err(failure("NotAllowed", refused))
+        }
+        if !BadgeAllowed(self.config.BadgePolicy) return .Err(badgeOff())
+        self.badges.Verify(self.config.SysRoot) else error {
+            return .Err(badgeFailure(error))
+        }
+        if self.session.active return .Err(badgeBusy())
+        const position = self.present.Device.Find(device)
+        if position < 0 return .Err(unknownDevice())
+        const id = text.Copy(self.present.ID.At(position))
+        const owner = text.Copy(self.present.Owner.At(position))
+        const root = self.mountBadge(device) else reason {
+            return .Err(failed(reason))
+        }
+        const ticket = self.startBadge(&keys, root, pin, owner) else problem {
+            self.closeBadge(root)
+            return .Err(problem)
+        }
+        self.session = badgeSession {
+            active = true
+            id = text.Copy(id)
+            device = text.Copy(device)
+            root = root
+            removed = false
+            deadline = 0
+        }
+        var shape = busservice.NewShape("s")
+        shape.Text(id)
+        self.note(true, "Badge", $shape)
+        .Ok(BadgeTicket { User = BadgeUser() Ticket = ticket })
+    }
+
+    fn startBadge(
+        &self,
+        &keys SecurityKeys,
+        root String,
+        pin String,
+        owner String
+    ) Result<String, Failure> {
+        match self.Unlock(&keys, root, pin) {
+            Ok(mode): {}
+            Err(problem): {
+                return .Err(problem)
+            }
+        }
+        const found = badgeHome(root) else reason {
+            return .Err(failed(reason))
+        }
+        const etc = join(self.config.SysRoot, "etc")
+        AddBadgeAccount(etc, owner) else error {
+            return .Err(failed(DescribeBadge(error)))
+        }
+        const target = self.badgeTarget()
+        MakeAll(target, 448) else reason {
+            return .Err(failed(reason))
+        }
+        const uid = badgeUID()
+        const mapped = self.badges.MapHome(
+            found.home,
+            target,
+            found.user,
+            found.group,
+            uid,
+            uid
+        )
+        mapped else reason {
+            return .Err(failed(reason))
+        }
+        const ticket = NewTicket(join(self.badgeDir(), "ticket")) else error {
+            return .Err(failed(DescribeBadge(error)))
+        }
+        .Ok(ticket)
+    }
+
+    fn mountBadge(&self, device String) Result<String, String> {
+        const root = self.badgeRoot()
+        MakeAll(root, 448) else reason {
+            return .Err(reason)
+        }
+        const node = join(self.config.SysRoot, "dev/" + baseName(device))
+        match self.mounter.Mount(node, root, "", false) {
+            Ok: .Ok(root)
+            Err(problem): {
+                // The Go original drops a failure to remove the place.
+                discard linux.RemovePath(root)
+                .Err(text.Copy(problem.Text))
+            }
+        }
+    }
+
+    fn closeBadge(&self, root String) void {
+        const target = self.badgeTarget()
+        match self.mounter.Unmount(target) {
+            Ok: {}
+            Err(problem): {
+                if problem.Code != 22 && !problem.Missing() {
+                    logLine("badge home: " + problem.Text)
+                }
+            }
+        }
+        // The Go original drops a failure to remove the place.
+        discard linux.RemovePath(target)
+        if root != "" {
+            self.closeBadgeKey(root)
+        }
+        const etc = join(self.config.SysRoot, "etc")
+        match RemoveBadgeAccount(etc) {
+            Ok: {}
+            Err(error): logLine("badge account: " + DescribeBadge(error))
+        }
+        // The Go original drops a failure to remove the ticket.
+        discard linux.RemovePath(join(self.badgeDir(), "ticket"))
+    }
+
+    fn closeBadgeKey(&self, root String) void {
+        match self.Lock(root) {
+            Ok: {}
+            Err(problem): logLine("badge lock: [" + problem.Text + "]")
+        }
+        match self.mounter.Unmount(root) {
+            Ok: {}
+            Err(problem): logLine("badge key: " + problem.Text)
+        }
+        // The Go original drops a failure to remove the place.
+        discard linux.RemovePath(root)
+        const index = self.opened.find(root)
+        if index >= 0 {
+            self.opened.remove(index)
+        }
+    }
+
+    // Ends the badge session: for the badge account itself or the login
+    // screen.
+    fn EndBadge(&self, caller i64) Result<void, Failure> {
+        const itself = caller == i64.From(badgeUID())
+        if caller < 0 || (!itself && !self.attachAllowed(caller)) {
+            return .Err(failure("NotAllowed", "not allowed"))
+        }
+        self.endBadge(false)
+    }
+
+    fn endBadge(&self, kill bool) Result<void, Failure> {
+        if !self.session.active return .Err(noBadge())
+        const root = text.Copy(self.session.root)
+        self.session = noBadgeSession()
+        if kill {
+            self.stopBadgeProcesses()
+        }
+        self.closeBadge(root)
+        var shape = busservice.NewShape("s")
+        shape.Text("")
+        self.note(true, "Badge", $shape)
+        .Ok
+    }
+
+    fn stopBadgeProcesses(self) void {
+        const proc = join(self.config.SysRoot, "proc")
+        const found = ProcessesOf(proc, 61000)
+        var index = 0
+        while index < found.Len() {
+            const process = found.At(index)
+            index += 1
+            const number = users.Atoi(process) else {
+                continue
+            }
+            const pid = i32.From(number) else {
+                continue
+            }
+            // The Go original drops a failure to signal one of them.
+            discard linux.Signal(pid, 15)
+        }
+    }
+
+    // Opens the Key of the session again after it came back: for the
+    // badge account or root.
+    fn ResumeBadge(
+        &self,
+        &keys SecurityKeys,
+        caller i64,
+        pin String
+    ) Result<void, Failure> {
+        const itself = caller == i64.From(badgeUID())
+        if caller < 0 || (!itself && caller != 0) {
+            return .Err(failure("NotAllowed", "not allowed"))
+        }
+        if !self.session.active return .Err(noBadge())
+        const position = self.present.ID.Find(self.session.id)
+        if position < 0 return .Err(unknownDevice())
+        const device = text.Copy(self.present.Device.At(position))
+        const root = text.Copy(self.session.root)
+        const target = self.badgeTarget()
+        if self.session.removed {
+            // The Go original ignores both unmounts: they may be gone.
+            discard self.mounter.Unmount(target)
+            discard self.mounter.Unmount(root)
+            const index = self.opened.find(root)
+            if index >= 0 {
+                self.opened.remove(index)
+            }
+            match self.mountBadge(device) {
+                Ok(mounted): {}
+                Err(reason): {
+                    return .Err(failed(reason))
+                }
+            }
+        }
+        match self.Unlock(&keys, root, pin) {
+            Ok(mode): {}
+            Err(problem): {
+                return .Err(problem)
+            }
+        }
+        if self.session.removed {
+            const found = badgeHome(root) else reason {
+                return .Err(failed(reason))
+            }
+            const uid = badgeUID()
+            const mapped = self.badges.MapHome(
+                found.home,
+                target,
+                found.user,
+                found.group,
+                uid,
+                uid
+            )
+            mapped else reason {
+                return .Err(failed(reason))
+            }
+        }
+        self.session.deadline = 0
+        self.session.removed = false
+        self.session.device = device
+        self.note(false, "BadgeKeyReturned", busservice.NewShape(""))
+        .Ok
+    }
+
+    // Starts the grace for a badge Key that left; the session ends when
+    // it runs out.
+    fn watchBadge(&self) void {
+        if !self.session.active return
+        const here = self.present.ID.Contains(self.session.id)
+        if here || self.session.removed return
+        self.session.removed = true
+        const grace = u64.From(self.config.BadgeGrace) else {
+            return
+        }
+        self.session.deadline = linux.MonotonicMicroseconds() + grace * 1000
+        self.note(false, "BadgeKeyRemoved", busservice.NewShape(""))
+    }
+
+    // Returns the milliseconds until something is due, or -1.
+    fn Deadline(self) i64 {
+        if !self.session.active || self.session.deadline == 0 return 0 - 1
+        const now = linux.MonotonicMicroseconds()
+        if now >= self.session.deadline return 0
+        const left = (self.session.deadline - now + 999) / 1000
+        const millis = i64.From(left) else {
+            return 0 - 1
+        }
+        millis
+    }
+
+    // Does what is due: ends a badge session whose Key did not come back
+    // in time.
+    fn Due(&self) void {
+        if self.Deadline() != 0 return
+        if !self.session.active || !self.session.removed return
+        // Nobody waits for the answer of a session ended by its timer.
+        discard self.endBadge(true)
+    }
+}

@@ -139,8 +139,8 @@ struct NoTPM implements TPM {
 }
 
 // Makes the stand-in for a computer without a TPM.
-fn NewNoTPM() NoTPM {
-    NoTPM { Empty = true }
+fn NewNoTPM() own NoTPM {
+    own NoTPM { Empty = true }
 }
 
 fn sha256Of(data bytes.Bytes) own bytes.Bytes {
@@ -301,8 +301,8 @@ struct FakeTPM implements TPM {
 }
 
 // Makes a software TPM for a computer of a given name.
-fn NewFakeTPM(name String) FakeTPM {
-    FakeTPM {
+fn NewFakeTPM(name String) own FakeTPM {
+    own FakeTPM {
         Name = text.Copy(name)
         Failures = 0
         indexes = texts.NewList()
@@ -624,8 +624,8 @@ fn failedWith(command String, code i32) String {
 }
 
 // Makes the TPM reached through the installed helper.
-fn NewHelperTPM(workDir String) HelperTPM {
-    HelperTPM {
+fn NewHelperTPM(workDir String) own HelperTPM {
+    own HelperTPM {
         Path = "/usr/libexec/sintykey-tpm"
         WorkDir = text.Copy(workDir)
     }

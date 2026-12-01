@@ -1,0 +1,387 @@
+package sinty.key
+
+import linux
+import std.format
+import std.text
+import texts
+import users
+
+// Names the state of a Key that is not open.
+fn StateLocked() String {
+    "locked"
+}
+
+// Names the state of a Key that is an older copy.
+fn StateCopy() String {
+    "copy"
+}
+
+fn realOrSame(path String) String {
+    const real = linux.EvalSymlinks(path) else {
+        return text.Copy(path)
+    }
+    real
+}
+
+fn readTrimmedFile(path String) Option<String> {
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else {
+        return .None
+    }
+    .Some(texts.TrimSpace(texts.Lossy(data)))
+}
+
+// The first mount point of each device number in a mount table.
+struct deviceMounts {
+    numbers texts.List
+    points texts.List
+
+    fn at(self, number String) String {
+        const index = self.numbers.Find(number)
+        if index < 0 return ""
+        text.Copy(self.points.At(index))
+    }
+
+    fn forget(&self, number String) void {
+        const index = self.numbers.Find(number)
+        if index < 0 return
+        self.numbers = self.numbers.WithoutAt(index)
+        self.points = self.points.WithoutAt(index)
+    }
+}
+
+fn noDeviceMounts() deviceMounts {
+    deviceMounts { numbers = texts.NewList() points = texts.NewList() }
+}
+
+fn skippedBlock(name String) bool {
+    text.StartsWith(name, "loop") || text.StartsWith(name, "ram") ||
+        text.StartsWith(name, "zram")
+}
+
+// Why a Key could not be read for the Present list.
+enum readFailure {
+    // There is no Key there.
+    NoKey
+    // A file is missing, which Go's errors.Is matches to os.ErrNotExist.
+    Missing
+    // Anything else, in words.
+    Other(reason String)
+}
+
+fn fromFile(error FileError) readFailure {
+    match error {
+        NoKey: .NoKey
+        _: .Other(DescribeFile(error))
+    }
+}
+
+fn keyReadFailure(error KeyError) readFailure {
+    const words = Describe(error)
+    match error {
+        File(problem): fromFile(problem)
+        _: .Other(words)
+    }
+}
+
+fn quiet(problem readFailure) bool {
+    match problem {
+        Other(reason): false
+        _: true
+    }
+}
+
+fn readFailureText(problem readFailure) String {
+    match problem {
+        NoKey: "not a Sinty Key"
+        Missing: "no such file or directory"
+        Other(reason): text.Copy(reason)
+    }
+}
+
+methods Service {
+    fn removable(self, name String) bool {
+        const block = join(self.config.SysRoot, "sys/class/block/" + name)
+        var disk = text.Copy(block)
+        match linux.Status(join(block, "partition")) {
+            Ok(found): {
+                disk = directoryOf(realOrSame(block))
+            }
+            // A whole disk has no partition file.
+            Err(error): {}
+        }
+        match readTrimmedFile(join(disk, "removable")) {
+            Some(value): {
+                if value == "1" return true
+            }
+            None: {}
+        }
+        text.Contains(realOrSame(disk), "/usb")
+    }
+
+    fn devNumbers(self) Option<deviceMounts> {
+        const lines = readMountTable(self.config.MountInfo) else {
+            return .None
+        }
+        var out = noDeviceMounts()
+        var index = 0
+        while index < lines.Len() {
+            const fields = texts.Fields(lines.At(index))
+            index += 1
+            if fields.Len() < 5 continue
+            if out.numbers.Contains(fields.At(2)) continue
+            out.numbers.Append(text.Copy(fields.At(2)))
+            out.points.Append(UnescapeMount(fields.At(4)))
+        }
+        .Some(out)
+    }
+
+    fn mountedDevices(self) deviceMounts {
+        match self.devNumbers() {
+            Some(found): found
+            None: noDeviceMounts()
+        }
+    }
+
+    // Mounts a drive read-only in a private place, reads its Key and
+    // unmounts it again.
+    fn peek(&self, name String) Result<Key, readFailure> {
+        const directory = join(self.config.PeekDir, name)
+        MakeAll(directory, 448) else reason {
+            return .Err(.Other(reason))
+        }
+        const device = join(self.config.SysRoot, "dev/" + name)
+        const mounted = self.mounter.Mount(device, directory, "", true)
+        match mounted {
+            Ok: {}
+            Err(problem): {
+                // The place is removed whether or not that works, as the
+                // Go original's deferred os.Remove does.
+                discard linux.RemovePath(directory)
+                if problem.Missing() return .Err(.Missing)
+                return .Err(.Other(text.Copy(problem.Text)))
+            }
+        }
+        const opened = OpenKey(directory)
+        // The Go original drops a failure to unmount and to remove the
+        // place.
+        discard self.mounter.Unmount(directory)
+        discard linux.RemovePath(directory)
+        match opened {
+            Ok(key): .Ok(key)
+            Err(error): .Err(keyReadFailure(error))
+        }
+    }
+
+    fn readKey(&self, name String, root String) Result<Key, readFailure> {
+        if root == "" return self.peek(name)
+        const opened = OpenKey(root)
+        const problem = match opened {
+            Ok(key): {
+                return .Ok(key)
+            }
+            Err(error): keyReadFailure(error)
+        }
+        if quiet(problem) return .Err(problem)
+        logLine(
+            name + ": " + readFailureText(problem) +
+            ", reading it again from a private mount"
+        )
+        self.peek(name)
+    }
+
+    // Unmounts what an earlier look left mounted in the private place,
+    // except the startup mounts of a sync that is running.
+    fn sweepPeeks(&self, &mounted deviceMounts) void {
+        const startup = join(self.config.PeekDir, "startup") + "/"
+        const peeks = self.config.PeekDir + "/"
+        var index = mounted.numbers.Len()
+        while index > 0 {
+            index -= 1
+            const root = text.Copy(mounted.points.At(index))
+            if self.syncing && text.StartsWith(root, startup) continue
+            if !text.StartsWith(root, peeks) continue
+            match self.mounter.Unmount(root) {
+                Ok: {
+                    // The Go original drops a failure to remove it.
+                    discard linux.RemovePath(root)
+                    mounted.forget(text.Copy(mounted.numbers.At(index)))
+                }
+                Err(problem): {}
+            }
+        }
+    }
+
+    fn stateOf(&self, root String, key Key) String {
+        var state = StateLocked()
+        const mode = self.opened.modeOf(root)
+        if root != "" && self.opened.find(root) >= 0 {
+            state = mode
+        }
+        if state == StateLocked() && key.IsCopy(&self.tpm) {
+            state = StateCopy()
+        }
+        state
+    }
+
+    // Looks at every removable drive for a Key and publishes the list.
+    fn Scan(&self) void {
+        const classes = join(self.config.SysRoot, "sys/class/block")
+        const listed = ReadNames(classes)
+        const entries = match listed {
+            Some(found): found
+            None: {
+                return
+            }
+        }
+        var mounted = self.mountedDevices()
+        self.sweepPeeks(&mounted)
+        var found = noPresentKeys()
+        var index = 0
+        while index < entries.Len() {
+            const name = text.Copy(entries.At(index))
+            index += 1
+            if skippedBlock(name) || !self.removable(name) continue
+            const number = readTrimmedFile(join(classes, name + "/dev"))
+            const root = match number {
+                Some(value): mounted.at(value)
+                None: {
+                    continue
+                }
+            }
+            const read = self.readKey(name, root)
+            const key = match read {
+                Ok(opened): opened
+                Err(problem): {
+                    if !quiet(problem) && root != "" {
+                        logLine(name + ": " + readFailureText(problem))
+                    }
+                    continue
+                }
+            }
+            found.Device.Append("/dev/" + name)
+            found.ID.Append(text.Copy(key.Header.ID))
+            found.Owner.Append(text.Copy(key.Header.Owner))
+            found.State.Append(self.stateOf(root, key))
+        }
+        self.present = found
+        self.note(true, "Present", self.present.Shape())
+        self.watchBadge()
+    }
+
+    // Returns the Keys found on removable drives.
+    fn Present(self) PresentKeys {
+        self.present.Copy()
+    }
+
+    fn attachAllowed(self, caller i64) bool {
+        if caller == 0 return true
+        var index = 0
+        while index < self.config.AttachUsers.Len() {
+            const name = self.config.AttachUsers.At(index)
+            index += 1
+            match users.Lookup(name) {
+                Ok(found): {
+                    if found.Uid == format.I64(caller) return true
+                }
+                Err(reason): {}
+            }
+        }
+        false
+    }
+
+    // Mounts a Key for a person at the login screen when its drive is not
+    // mounted yet, and opens it. Returns where it is and how it opened.
+    fn Attach(
+        &self,
+        &keys SecurityKeys,
+        caller i64,
+        device String,
+        username String,
+        pin String
+    ) Result<Attached, Failure> {
+        if caller < 0 || !self.attachAllowed(caller) {
+            const refused = "only the login screen can attach a Key"
+            return .Err(failure("NotAllowed", refused))
+        }
+        const position = self.present.Device.Find(device)
+        if position < 0 return .Err(unknownDevice())
+        const id = text.Copy(self.present.ID.At(position))
+        const person = users.Lookup(username) else reason {
+            return .Err(failed(reason))
+        }
+        const mounted = self.mountedDevices()
+        const name = baseName(device)
+        const classes = join(self.config.SysRoot, "sys/class/block")
+        const number = readTrimmedFile(join(classes, name + "/dev"))
+        var root = match number {
+            Some(value): mounted.at(value)
+            None: mounted.at("")
+        }
+        if root == "" {
+            const made = self.mountFor(person, username, name, id) else problem {
+                return .Err(problem)
+            }
+            root = made
+        }
+        const unlocked = self.Unlock(&keys, root, pin)
+        self.Scan()
+        const mode = unlocked else problem {
+            return .Err(problem)
+        }
+        .Ok(Attached { Root = root Mode = mode })
+    }
+
+    fn mountFor(
+        &self,
+        person users.User,
+        username String,
+        name String,
+        id String
+    ) Result<String, Failure> {
+        const base = join(self.config.SysRoot, "run/media/" + username)
+        MakeAll(base, 488) else reason {
+            return .Err(failed(reason))
+        }
+        const group = atoiOrZero(person.Gid)
+        const user = atoiOrZero(person.Uid)
+        // The Go original drops a failure to hand the directory over.
+        discard linux.ChangeOwner(base, 0, group)
+        var cut = text.ByteLen(id)
+        if cut > 6 {
+            cut = 6
+        }
+        const root = join(base, "Sinty Key " + texts.Slice(id, 0, cut))
+        MakeAll(root, 448) else reason {
+            return .Err(failed(reason))
+        }
+        const options = "uid=" + format.I64(user) + ",gid=" +
+            format.I64(group) + ",fmask=0077,dmask=0077"
+        const device = join(self.config.SysRoot, "dev/" + name)
+        match self.mounter.Mount(device, root, options, false) {
+            Ok: {}
+            Err(problem): {
+                // The Go original drops a failure to remove the place.
+                discard linux.RemovePath(root)
+                return .Err(failed(problem.Text))
+            }
+        }
+        // The Go original drops a failure to hand the Key over.
+        discard linux.ChangeOwner(root, user, group)
+        .Ok(root)
+    }
+}
+
+// Where an attached Key is mounted and how it opened.
+struct Attached {
+    // Names the mount point.
+    Root String
+    // Holds how the Key opened.
+    Mode String
+}
+
+fn atoiOrZero(value String) i64 {
+    const number = users.Atoi(value) else {
+        return 0
+    }
+    number
+}
