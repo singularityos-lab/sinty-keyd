@@ -1,0 +1,387 @@
+package sinty.keyd
+
+import busservice
+import dbus
+import flags
+import linux
+import sinty.key
+import std.bytes
+import std.format
+import std.io
+import std.text
+import texts
+
+fn healthName() String {
+    "dev.sinty.DiskHealth"
+}
+
+fn healthPath() String {
+    "/dev/sinty/DiskHealth"
+}
+
+fn healthInterface() String {
+    "dev.sinty.DiskHealth1"
+}
+
+fn healthCall(member String) own dbus.Message {
+    dbus.NewMethodCall(healthName(), healthPath(), healthInterface(), member)
+}
+
+fn copied(problem key.Failure) key.Failure {
+    key.Failure { Name = text.Copy(problem.Name) Text = text.Copy(problem.Text) }
+}
+
+fn say(line String) void {
+    // A daemon that stopped reading has given up on the job already.
+    discard io.WriteStdoutText(line + "\n")
+}
+
+// Reaches the disk health service over the system bus, as the Go
+// original does.
+struct BusHealth implements key.Health {
+    bus own busservice.Bus
+
+    fn Available(&self) bool {
+        self.bus.NameHasOwner(healthName())
+    }
+
+    fn VerifyCapacity(&self, device String) Result<key.Capacity, String> {
+        var call = healthCall("VerifyCapacity")
+        const created = dbus.NewEncoder()
+        var body = match created {
+            None: {
+                return .Err("out of memory")
+            }
+            Some(encoder): encoder
+        }
+        body.String(device)
+        if !call.SetArguments("s", $body) return .Err("out of memory")
+        const reply = self.bus.Call($call) else error {
+            return .Err(busservice.Describe(error))
+        }
+        if reply.IsFailure() {
+            if text.EndsWith(reply.ErrorName, ".UnknownMethod") {
+                return .Ok(key.Capacity { Ok = true Real = 0 })
+            }
+            return .Err(busservice.ErrorText(reply))
+        }
+        if reply.Signature != "bt" return .Err("dbus.Store: type mismatch")
+        const opened = reply.Arguments()
+        var reader = match opened {
+            None: {
+                return .Err("dbus.Store: type mismatch")
+            }
+            Some(decoder): decoder
+        }
+        const fine = reader.Bool()
+        const real = reader.Uint64()
+        .Ok(key.Capacity { Ok = fine Real = real })
+    }
+
+    fn Report(&self, device String, check String, ok bool, detail String) void {
+        var call = healthCall("Report")
+        call.NoReply = true
+        const created = dbus.NewEncoder()
+        var body = match created {
+            None: {
+                return
+            }
+            Some(encoder): encoder
+        }
+        body.String(device)
+        body.String(check)
+        body.Bool(ok)
+        body.String(detail)
+        if !call.SetArguments("ssbs", $body) return
+        // The report is sent without waiting for it.
+        discard self.bus.Send($call)
+    }
+}
+
+// Prints the progress of a job for the daemon to send on.
+struct printedProgress implements key.DriveProgress {
+    lines i32
+
+    fn Report(&self, device String, percent u32) void {
+        say("progress " + key.HexField(device) + " " + format.U32(percent))
+        self.lines += 1
+    }
+}
+
+// The request a job reads: the method, its arguments, the caller,
+// whether there is a TPM, and the state of the open Keys.
+struct request {
+    method String
+    given texts.List
+    caller i64
+    tpm bool
+    state String
+}
+
+fn readRequest() request {
+    var data = ""
+    var more = true
+    while more {
+        const read = linux.ReadSome(0, 65536)
+        const chunk = match read {
+            Ok(found): found
+            Err(error): {
+                return parseRequest(data)
+            }
+        }
+        const size = chunk.Len() else {
+            return parseRequest(data)
+        }
+        more = size > 0
+        data += texts.Lossy(chunk)
+    }
+    parseRequest(data)
+}
+
+fn parseRequest(data String) request {
+    var found = emptyRequest()
+    const lines = texts.Lines(data)
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        index += 1
+        const fields = texts.Fields(line)
+        if fields.Len() == 0 continue
+        if fields.At(0) == "call" && fields.Len() >= 2 {
+            found.method = key.TextField(fields.At(1))
+            var at = 2
+            while at < fields.Len() {
+                found.given.Append(key.TextField(fields.At(at)))
+                at += 1
+            }
+            continue
+        }
+        if fields.At(0) == "caller" && fields.Len() == 2 {
+            found.caller = numberOf(fields.At(1))
+            if text.StartsWith(fields.At(1), "-") {
+                found.caller = 0 - 1
+            }
+            continue
+        }
+        if fields.At(0) == "tpm" && fields.Len() == 2 {
+            found.tpm = fields.At(1) == "1"
+            continue
+        }
+        found.state += line + "\n"
+    }
+    found
+}
+
+fn emptyRequest() request {
+    request { method = "" given = texts.NewList() caller = 0 - 1 tpm = false state = "" }
+}
+
+fn argument(given texts.List, index i32) String {
+    if index >= given.Len() return ""
+    text.Copy(given.At(index))
+}
+
+// Runs one call of the daemon in this process and prints what came of
+// it.
+fn runJob(set flags.Set) i32 {
+    const asked = readRequest()
+    var daemon = serviceFrom(set, asked.tpm)
+    daemon.LoadState(asked.state)
+    daemon.Exported()
+    match busservice.Dial(busservice.SystemSocket()) {
+        Ok(bus): {
+            var health = own BusHealth { bus = bus }
+            finish(&daemon, &health, asked)
+        }
+        Err(reason): {
+            var health = key.NewNoHealth()
+            finish(&daemon, &health, asked)
+        }
+    }
+    0
+}
+
+fn finish(&daemon key.Service, &health key.Health, asked request) void {
+    const result = perform(&daemon, &health, asked)
+    var more = true
+    while more {
+        match daemon.NextNote() {
+            None: {
+                more = false
+            }
+            Some(found): {
+                if !found.Property {
+                    say("signal " + key.HexField(found.Name))
+                }
+            }
+        }
+    }
+    say("state " + key.HexField(daemon.SaveState()))
+    match result {
+        Ok(values): {
+            var line = "reply"
+            var index = 0
+            while index < values.Len() {
+                line += " " + key.HexField(values.At(index))
+                index += 1
+            }
+            say(line)
+        }
+        Err(problem): {
+            say("fail " + key.HexField(problem.Name) + " " + key.HexField(problem.Text))
+        }
+    }
+}
+
+fn none(result Result<void, key.Failure>) Result<texts.List, key.Failure> {
+    match result {
+        Ok: .Ok(texts.NewList())
+        Err(problem): .Err(copied(problem))
+    }
+}
+
+fn one(result Result<String, key.Failure>) Result<texts.List, key.Failure> {
+    match result {
+        Ok(value): {
+            var out = texts.NewList()
+            out.Append(text.Copy(value))
+            .Ok(out)
+        }
+        Err(problem): .Err(copied(problem))
+    }
+}
+
+fn attached(result Result<key.Attached, key.Failure>) Result<texts.List, key.Failure> {
+    match result {
+        Ok(found): {
+            var out = texts.NewList()
+            out.Append(text.Copy(found.Root))
+            out.Append(text.Copy(found.Mode))
+            .Ok(out)
+        }
+        Err(problem): .Err(copied(problem))
+    }
+}
+
+fn perform(
+    &daemon key.Service,
+    &health key.Health,
+    asked request
+) Result<texts.List, key.Failure> {
+    const name = text.Copy(asked.method)
+    const first = argument(asked.given, 0)
+    const second = argument(asked.given, 1)
+    const third = argument(asked.given, 2)
+    if listed("Create Unlock Remember Forget ChangePin Recover", name) {
+        return performSecrets(&daemon, name, first, second, third)
+    }
+    if listed("RecoverWithoutSecurityKeys AddSecurityKey RemoveSecurityKey", name) {
+        return performSecurityKeys(&daemon, asked)
+    }
+    if listed("Backup Restore Attach Open Badge ResumeBadge", name) {
+        return performHomes(&daemon, &health, asked)
+    }
+    performDrives(&daemon, &health, asked)
+}
+
+// Runs the calls that open, guard or recover a Key with its PIN.
+fn performSecrets(
+    &daemon key.Service,
+    name String,
+    first String,
+    second String,
+    third String
+) Result<texts.List, key.Failure> {
+    var keys = key.NewHIDKeys("/")
+    if name == "Create" return one(daemon.Create(&keys, first, second))
+    if name == "Unlock" return one(daemon.Unlock(&keys, first, second))
+    if name == "Remember" return none(daemon.Remember(&keys, first, second, third))
+    if name == "Forget" return none(daemon.Forget(&keys, first, second, third))
+    if name == "ChangePin" return none(daemon.ChangePin(&keys, first, second, third))
+    none(daemon.Recover(first, second, third))
+}
+
+// Runs the calls that add or remove the security keys of a Key.
+fn performSecurityKeys(
+    &daemon key.Service,
+    asked request
+) Result<texts.List, key.Failure> {
+    var keys = key.NewHIDKeys("/")
+    const first = argument(asked.given, 0)
+    const second = argument(asked.given, 1)
+    const third = argument(asked.given, 2)
+    if asked.method == "RecoverWithoutSecurityKeys" {
+        return none(daemon.RecoverWithoutSecurityKeys(first, second, third))
+    }
+    if asked.method == "AddSecurityKey" {
+        const fourth = argument(asked.given, 3)
+        return one(daemon.AddSecurityKey(&keys, first, second, third, fourth))
+    }
+    none(daemon.RemoveSecurityKey(&keys, first, second, third))
+}
+
+// Runs the calls that copy a Key or bring a person's home to this
+// computer.
+fn performHomes(
+    &daemon key.Service,
+    &health key.Health,
+    asked request
+) Result<texts.List, key.Failure> {
+    var keys = key.NewHIDKeys("/")
+    const name = text.Copy(asked.method)
+    const caller = asked.caller
+    const first = argument(asked.given, 0)
+    const second = argument(asked.given, 1)
+    const third = argument(asked.given, 2)
+    if name == "Backup" return none(daemon.Backup(&keys, first, second, 3))
+    if name == "Restore" {
+        const fourth = argument(asked.given, 3)
+        return one(daemon.Restore(&keys, &health, 3, second, third, fourth))
+    }
+    if name == "Attach" return attached(daemon.Attach(&keys, caller, first, second, third))
+    if name == "Open" return attached(daemon.Open(&keys, caller, first, second))
+    if name == "ResumeBadge" return none(daemon.ResumeBadge(&keys, caller, first))
+    const ticket = daemon.Badge(&keys, caller, first, second) else problem {
+        return .Err(copied(problem))
+    }
+    var out = texts.NewList()
+    out.Append(text.Copy(ticket.User))
+    out.Append(text.Copy(ticket.Ticket))
+    .Ok(out)
+}
+
+// Runs the calls that write a drive or move a home over it.
+fn performDrives(
+    &daemon key.Service,
+    &health key.Health,
+    asked request
+) Result<texts.List, key.Failure> {
+    var progress = printedProgress { lines = 0 }
+    const name = text.Copy(asked.method)
+    const caller = asked.caller
+    const first = argument(asked.given, 0)
+    const second = argument(asked.given, 1)
+    const third = argument(asked.given, 2)
+    if name == "Prepare" return one(daemon.Prepare(&health, caller, first))
+    if name == "MakeBootable" {
+        return none(daemon.MakeBootable(&progress, &health, caller, first))
+    }
+    if name == "MakeBootableFor" {
+        return none(daemon.MakeBootableFor(&progress, &health, caller, first, second))
+    }
+    if name == "UpdateStartupKey" {
+        return none(daemon.UpdateStartupKey(&progress, caller, first))
+    }
+    if name == "UpdateFromStartupKey" {
+        return none(daemon.UpdateFromStartupKey(&progress, caller, first))
+    }
+    if name == "MoveHome" {
+        const report = own printedProgress { lines = 0 }
+        return none(daemon.MoveHome($report, caller, first, second, third))
+    }
+    if name == "FinishMove" {
+        const keep = argument(asked.given, 3) == "true"
+        return none(daemon.FinishMove(caller, first, second, third, keep))
+    }
+    .Err(key.Failure { Name = "Failed" Text = "unknown job " + name })
+}

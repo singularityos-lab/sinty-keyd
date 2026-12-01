@@ -6,8 +6,7 @@ import std.collections
 import std.text
 import texts
 
-// What the service is set up with. Empty texts take the defaults of the
-// Go original.
+// What the service is set up with. Empty texts take the defaults.
 struct Config {
     // Lists the directories removable drives are mounted under, each
     // ending in a slash.
@@ -36,7 +35,7 @@ struct Config {
     IdentityDir String
 }
 
-// Returns a configuration with every default of the Go original.
+// Returns a configuration with every default.
 fn DefaultConfig() Config {
     var mounts = texts.NewList()
     mounts.Append("/run/media/")
@@ -174,6 +173,11 @@ struct Service {
     syncing bool
     rescue rescueRun
 
+    // Names the mount table the service follows.
+    fn MountInfo(self) String {
+        text.Copy(self.config.MountInfo)
+    }
+
     // Reports whether a TPM was given.
     fn HasTPM(self) bool {
         self.hasTPM
@@ -184,8 +188,8 @@ struct Service {
         self.notes.Dequeue()
     }
 
-    // Starts keeping notes for the bus: the Go original sends nothing
-    // before its object is exported.
+    // Starts keeping notes for the bus: nothing is sent before the object
+    // is exported.
     fn Exported(&self) void {
         self.exported = true
     }

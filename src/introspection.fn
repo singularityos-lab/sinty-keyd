@@ -1,0 +1,121 @@
+package sinty.keyd
+
+// Describes the Key object for introspection.
+fn description() String {
+    "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Intros" +
+        "pection 1.0//EN\"\n\t \"http://www.freedesktop.org/standards/dbus/" +
+        "1.0/introspect.dtd\"><node name=\"/dev/sinty/Key1\"><interface na" +
+        "me=\"org.freedesktop.DBus.Introspectable\"><method name=\"Introsp" +
+        "ect\"><arg name=\"out\" type=\"s\" direction=\"out\"></arg></method><" +
+        "/interface><interface name=\"org.freedesktop.DBus.Properties\"><" +
+        "method name=\"Get\"><arg name=\"interface\" type=\"s\" direction=\"in" +
+        "\"></arg><arg name=\"property\" type=\"s\" direction=\"in\"></arg><ar" +
+        "g name=\"value\" type=\"v\" direction=\"out\"></arg></method><method" +
+        " name=\"GetAll\"><arg name=\"interface\" type=\"s\" direction=\"in\"><" +
+        "/arg><arg name=\"props\" type=\"a{sv}\" direction=\"out\"></arg></me" +
+        "thod><method name=\"Set\"><arg name=\"interface\" type=\"s\" directi" +
+        "on=\"in\"></arg><arg name=\"property\" type=\"s\" direction=\"in\"></a" +
+        "rg><arg name=\"value\" type=\"v\" direction=\"in\"></arg></method><s" +
+        "ignal name=\"PropertiesChanged\"><arg name=\"interface\" type=\"s\" " +
+        "direction=\"out\"></arg><arg name=\"changed_properties\" type=\"a{s" +
+        "v}\" direction=\"out\"></arg><arg name=\"invalidates_properties\" t" +
+        "ype=\"as\" direction=\"out\"></arg></signal></interface><interface" +
+        " name=\"dev.sinty.Key1\"><method name=\"AddSecurityKey\"><arg type" +
+        "=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg><" +
+        "arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"" +
+        "></arg><arg type=\"s\" direction=\"out\"></arg></method><method na" +
+        "me=\"Architectures\"><arg type=\"as\" direction=\"out\"></arg></meth" +
+        "od><method name=\"Attach\"><arg type=\"s\" direction=\"in\"></arg><a" +
+        "rg type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\">" +
+        "</arg><arg type=\"s\" direction=\"out\"></arg><arg type=\"s\" direct" +
+        "ion=\"out\"></arg></method><method name=\"Backup\"><arg type=\"s\" d" +
+        "irection=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg><arg ty" +
+        "pe=\"h\" direction=\"in\"></arg></method><method name=\"Badge\"><arg" +
+        " type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"></" +
+        "arg><arg type=\"s\" direction=\"out\"></arg><arg type=\"s\" directio" +
+        "n=\"out\"></arg></method><method name=\"BadgeAllowed\"><arg type=\"" +
+        "b\" direction=\"out\"></arg></method><method name=\"ChangePin\"><ar" +
+        "g type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"><" +
+        "/arg><arg type=\"s\" direction=\"in\"></arg></method><method name=" +
+        "\"Create\"><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" dire" +
+        "ction=\"in\"></arg><arg type=\"s\" direction=\"out\"></arg></method>" +
+        "<method name=\"Devices\"><arg type=\"a(sssxx)\" direction=\"out\"></" +
+        "arg></method><method name=\"Drives\"><arg type=\"a(sstsbb)\" direc" +
+        "tion=\"out\"></arg></method><method name=\"EndBadge\"></method><me" +
+        "thod name=\"EndRescue\"></method><method name=\"FinishMove\"><arg " +
+        "type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"></a" +
+        "rg><arg type=\"s\" direction=\"in\"></arg><arg type=\"b\" direction=" +
+        "\"in\"></arg></method><method name=\"Forget\"><arg type=\"s\" direct" +
+        "ion=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg><arg type=\"s" +
+        "\" direction=\"in\"></arg></method><method name=\"ForgetIdentityKe" +
+        "y\"></method><method name=\"IdentityKey\"><arg type=\"ay\" directio" +
+        "n=\"out\"></arg><arg type=\"b\" direction=\"out\"></arg></method><me" +
+        "thod name=\"IdentitySign\"><arg type=\"ay\" direction=\"in\"></arg><" +
+        "arg type=\"ay\" direction=\"out\"></arg></method><method name=\"Ins" +
+        "pect\"><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" directi" +
+        "on=\"out\"></arg><arg type=\"s\" direction=\"out\"></arg><arg type=\"" +
+        "s\" direction=\"out\"></arg><arg type=\"a(sssxb)\" direction=\"out\">" +
+        "</arg></method><method name=\"Lock\"><arg type=\"s\" direction=\"in" +
+        "\"></arg></method><method name=\"MakeBootable\"><arg type=\"s\" dir" +
+        "ection=\"in\"></arg></method><method name=\"MakeBootableFor\"><arg" +
+        " type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"></" +
+        "arg></method><method name=\"MoveHome\"><arg type=\"s\" direction=\"" +
+        "in\"></arg><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" dir" +
+        "ection=\"in\"></arg></method><method name=\"MoveHomeState\"><arg t" +
+        "ype=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"></ar" +
+        "g><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"" +
+        "out\"></arg></method><method name=\"Open\"><arg type=\"s\" directio" +
+        "n=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" " +
+        "direction=\"out\"></arg><arg type=\"s\" direction=\"out\"></arg></me" +
+        "thod><method name=\"Prepare\"><arg type=\"s\" direction=\"in\"></arg" +
+        "><arg type=\"s\" direction=\"out\"></arg></method><method name=\"Re" +
+        "cover\"><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" direct" +
+        "ion=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg></method><me" +
+        "thod name=\"RecoverWithoutSecurityKeys\"><arg type=\"s\" direction" +
+        "=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" d" +
+        "irection=\"in\"></arg></method><method name=\"Remember\"><arg type" +
+        "=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg><" +
+        "arg type=\"s\" direction=\"in\"></arg></method><method name=\"Remov" +
+        "eSecurityKey\"><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\"" +
+        " direction=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg></met" +
+        "hod><method name=\"Rescue\"><arg type=\"s\" direction=\"in\"></arg><" +
+        "arg type=\"s\" direction=\"out\"></arg></method><method name=\"Resc" +
+        "ueTargets\"><arg type=\"a(sstsbb)\" direction=\"out\"></arg></metho" +
+        "d><method name=\"Restore\"><arg type=\"h\" direction=\"in\"></arg><a" +
+        "rg type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\">" +
+        "</arg><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" directi" +
+        "on=\"out\"></arg></method><method name=\"ResumeBadge\"><arg type=\"" +
+        "s\" direction=\"in\"></arg></method><method name=\"Revoke\"><arg ty" +
+        "pe=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"></arg" +
+        "></method><method name=\"SecurityKeys\"><arg type=\"s\" direction=" +
+        "\"in\"></arg><arg type=\"a(ssx)\" direction=\"out\"></arg></method><" +
+        "method name=\"SetBadgeAllowed\"><arg type=\"b\" direction=\"in\"></a" +
+        "rg></method><method name=\"StartupSync\"><arg type=\"s\" direction" +
+        "=\"in\"></arg><arg type=\"s\" direction=\"out\"></arg><arg type=\"s\" " +
+        "direction=\"out\"></arg><arg type=\"s\" direction=\"out\"></arg></me" +
+        "thod><method name=\"Trust\"><arg type=\"s\" direction=\"in\"></arg><" +
+        "arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" direction=\"in\"" +
+        "></arg></method><method name=\"Unlock\"><arg type=\"s\" direction=" +
+        "\"in\"></arg><arg type=\"s\" direction=\"in\"></arg><arg type=\"s\" di" +
+        "rection=\"out\"></arg></method><method name=\"UpdateFromStartupKe" +
+        "y\"><arg type=\"s\" direction=\"in\"></arg></method><method name=\"U" +
+        "pdateStartupKey\"><arg type=\"s\" direction=\"in\"></arg></method><" +
+        "signal name=\"Revoked\"><arg name=\"kind\" type=\"s\"></arg><arg nam" +
+        "e=\"id\" type=\"s\"></arg></signal><signal name=\"Progress\"><arg na" +
+        "me=\"device\" type=\"s\"></arg><arg name=\"percent\" type=\"u\"></arg>" +
+        "</signal><signal name=\"BadgeKeyRemoved\"></signal><signal name=" +
+        "\"BadgeKeyReturned\"></signal><property name=\"BadgeAllowed\" type" +
+        "=\"b\" access=\"read\"><annotation name=\"org.freedesktop.DBus.Prop" +
+        "erty.EmitsChangedSignal\" value=\"true\"></annotation></property>" +
+        "<property name=\"Unlocked\" type=\"as\" access=\"read\"><annotation " +
+        "name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" value=" +
+        "\"true\"></annotation></property><property name=\"Present\" type=\"" +
+        "a(ssss)\" access=\"read\"><annotation name=\"org.freedesktop.DBus." +
+        "Property.EmitsChangedSignal\" value=\"true\"></annotation></prope" +
+        "rty><property name=\"Badge\" type=\"s\" access=\"read\"><annotation " +
+        "name=\"org.freedesktop.DBus.Property.EmitsChangedSignal\" value=" +
+        "\"true\"></annotation></property></interface><interface name=\"or" +
+        "g.freedesktop.DBus.Peer\"><method name=\"Ping\"></method><method " +
+        "name=\"GetMachineId\"><arg name=\"machine_uuid\" type=\"s\" directio" +
+        "n=\"out\"></arg></method></interface></node>"
+}

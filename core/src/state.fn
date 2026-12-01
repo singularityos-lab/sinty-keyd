@@ -1,0 +1,142 @@
+package sinty.key
+
+import busservice
+import std.bytes
+import std.format
+import std.text
+import texts
+import users
+
+// Writes a text as hexadecimal behind an `x`, so it fits in one field of
+// a line and an empty text still takes its field.
+fn HexField(value String) String {
+    "x" + texts.Hex(bytes.FromText(value))
+}
+
+// Reads a text written by `HexField`; a field that is not hexadecimal
+// reads as nothing.
+fn TextField(field String) String {
+    if !text.StartsWith(field, "x") return ""
+    const data = texts.FromHex(texts.Slice(field, 1, text.ByteLen(field))) else {
+        return ""
+    }
+    texts.Lossy(data)
+}
+
+fn flagField(value bool) String {
+    if value return "1"
+    "0"
+}
+
+fn sameTexts(one texts.List, other texts.List) bool {
+    if one.Len() != other.Len() return false
+    var index = 0
+    while index < one.Len() {
+        if one.At(index) != other.At(index) return false
+        index += 1
+    }
+    true
+}
+
+methods Service {
+    // Writes what the open Keys and the badge session are, one line each,
+    // for a job that works on them in another process.
+    fn SaveState(self) String {
+        var out = ""
+        var index = 0
+        while index < self.opened.roots.Len() {
+            out += "open " + HexField(self.opened.roots.At(index)) + " " +
+                HexField(self.opened.modes.At(index)) + " " +
+                HexField(self.opened.ids.At(index)) + "\n"
+            index += 1
+        }
+        index = 0
+        while index < self.present.Len() {
+            out += "present " + HexField(self.present.Device.At(index)) + " " +
+                HexField(self.present.ID.At(index)) + " " +
+                HexField(self.present.Owner.At(index)) + " " +
+                HexField(self.present.State.At(index)) + "\n"
+            index += 1
+        }
+        if self.session.active {
+            out += "badge " + HexField(self.session.id) + " " +
+                HexField(self.session.device) + " " +
+                HexField(self.session.root) + " " +
+                flagField(self.session.removed) + " " +
+                format.U64(self.session.deadline) + "\n"
+        }
+        out
+    }
+
+    // Takes the open Keys, the Keys present and the badge session from
+    // what `SaveState` wrote, telling nobody.
+    fn LoadState(&self, saved String) void {
+        self.opened = openKeys {
+            roots = texts.NewList()
+            modes = texts.NewList()
+            ids = texts.NewList()
+        }
+        self.session = noBadgeSession()
+        self.present = noPresentKeys()
+        const lines = texts.Lines(saved)
+        var index = 0
+        while index < lines.Len() {
+            const fields = texts.Fields(lines.At(index))
+            index += 1
+            if fields.Len() == 4 && fields.At(0) == "open" {
+                self.opened.put(
+                    TextField(fields.At(1)),
+                    TextField(fields.At(2)),
+                    TextField(fields.At(3))
+                )
+                continue
+            }
+            if fields.Len() == 5 && fields.At(0) == "present" {
+                self.present.Device.Append(TextField(fields.At(1)))
+                self.present.ID.Append(TextField(fields.At(2)))
+                self.present.Owner.Append(TextField(fields.At(3)))
+                self.present.State.Append(TextField(fields.At(4)))
+                continue
+            }
+            if fields.Len() == 6 && fields.At(0) == "badge" {
+                self.session = badgeSession {
+                    active = true
+                    id = TextField(fields.At(1))
+                    device = TextField(fields.At(2))
+                    root = TextField(fields.At(3))
+                    removed = fields.At(4) == "1"
+                    deadline = u64Field(fields.At(5))
+                }
+            }
+        }
+    }
+
+    // Takes the open Keys and the badge session a job left, telling the
+    // bus what changed: the open Keys first, then the badge. The Keys present stay as this service found them.
+    fn AdoptState(&self, saved String) void {
+        const roots = self.opened.roots.Sorted()
+        const badge = self.BadgeKey()
+        const present = self.present.Copy()
+        self.LoadState(saved)
+        self.present = present
+        if !sameTexts(roots, self.opened.roots.Sorted()) {
+            self.publish()
+        }
+        const now = self.BadgeKey()
+        if now != badge {
+            var shape = busservice.NewShape("s")
+            shape.Text(now)
+            self.note(true, "Badge", $shape)
+        }
+    }
+}
+
+fn u64Field(field String) u64 {
+    const number = users.Atoi(field) else {
+        return 0
+    }
+    const value = u64.From(number) else {
+        return 0
+    }
+    value
+}

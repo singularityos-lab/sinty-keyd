@@ -1,0 +1,366 @@
+package sinty.keyd
+
+import busservice
+import dbus
+import sinty.key
+import std.bytes
+import std.text
+import texts
+
+// Lists the methods of the Key interface with the signatures of their
+// arguments.
+fn methodTable() String {
+    "AddSecurityKey:ssss Architectures: Attach:sss Backup:ssh Badge:ss " +
+        "BadgeAllowed: ChangePin:sss Create:ss Devices: Drives: EndBadge: " +
+        "EndRescue: FinishMove:sssb Forget:sss ForgetIdentityKey: " +
+        "IdentityKey: IdentitySign:ay Inspect:s Lock:s MakeBootable:s " +
+        "MakeBootableFor:ss MoveHome:sss MoveHomeState:sss Open:ss Prepare:s " +
+        "Recover:sss RecoverWithoutSecurityKeys:sss Remember:sss " +
+        "RemoveSecurityKey:sss Rescue:s RescueTargets: Restore:hsss " +
+        "ResumeBadge:s Revoke:ss SecurityKeys:s SetBadgeAllowed:b " +
+        "StartupSync:s Trust:sss Unlock:ss UpdateFromStartupKey:s " +
+        "UpdateStartupKey:s"
+}
+
+fn listed(names String, name String) bool {
+    texts.Fields(names).Contains(name)
+}
+
+// Names the lock a method takes: `key`, `sync`, `move`, or nothing.
+fn laneOf(method String) String {
+    const keys = "AddSecurityKey Attach Backup Badge ChangePin Create Devices " +
+        "EndBadge Forget Inspect Lock Open Recover RecoverWithoutSecurityKeys " +
+        "Remember RemoveSecurityKey Restore ResumeBadge Revoke SecurityKeys " +
+        "SetBadgeAllowed Trust Unlock"
+    if listed(keys, method) return "key"
+    if listed("StartupSync UpdateStartupKey UpdateFromStartupKey", method) return "sync"
+    if listed("MoveHome FinishMove", method) return "move"
+    ""
+}
+
+// Tells whether a method may wait on a person or a drive, and so runs as
+// a job in a process of its own while the daemon goes on serving.
+fn runsAsJob(method String) bool {
+    const jobs = "AddSecurityKey Attach Backup Badge ChangePin Create FinishMove " +
+        "Forget MakeBootable MakeBootableFor MoveHome Open Prepare Recover " +
+        "RecoverWithoutSecurityKeys Remember RemoveSecurityKey Restore " +
+        "ResumeBadge Unlock UpdateFromStartupKey UpdateStartupKey"
+    listed(jobs, method)
+}
+
+// Tells whether the daemon looks at the drives again once a job of the
+// method ends.
+fn scansAfter(method String) bool {
+    listed("Attach Badge MakeBootable MakeBootableFor Open Prepare", method)
+}
+
+fn failureReply(call dbus.Message, problem key.Failure) own dbus.Message {
+    dbus.NewFailure(call, problem.ErrorName(), problem.Text)
+}
+
+fn emptyReply(call dbus.Message) own dbus.Message {
+    dbus.NewReturn(call)
+}
+
+fn textsReply(call dbus.Message, values texts.List) own dbus.Message {
+    var signature = ""
+    var shape = busservice.NewShape("")
+    var index = 0
+    while index < values.Len() {
+        signature += "s"
+        index += 1
+    }
+    shape = busservice.NewShape(signature)
+    index = 0
+    while index < values.Len() {
+        shape.Text(values.At(index))
+        index += 1
+    }
+    busservice.ShapedReply(call, shape)
+}
+
+fn voidResult(call dbus.Message, result Result<void, key.Failure>) own dbus.Message {
+    match result {
+        Ok: emptyReply(call)
+        Err(problem): failureReply(call, problem)
+    }
+}
+
+fn shapeResult(call dbus.Message, result Result<busservice.Shape, key.Failure>) own dbus.Message {
+    match result {
+        Ok(shape): busservice.ShapedReply(call, shape)
+        Err(problem): failureReply(call, problem)
+    }
+}
+
+fn listReply(call dbus.Message, result Result<key.DriveList, key.Failure>) own dbus.Message {
+    match result {
+        Ok(list): busservice.ShapedReply(call, list.Shape())
+        Err(problem): failureReply(call, problem)
+    }
+}
+
+fn textResult(call dbus.Message, result Result<String, key.Failure>) own dbus.Message {
+    match result {
+        Ok(value): busservice.TextReply(call, value)
+        Err(problem): failureReply(call, problem)
+    }
+}
+
+// The texts and flags a call carries, as texts: a flag reads `true` or
+// `false`, a descriptor reads as nothing.
+fn argumentTexts(call dbus.Message) texts.List {
+    var out = texts.NewList()
+    const opened = call.Arguments()
+    var reader = match opened {
+        None: {
+            return out
+        }
+        Some(decoder): decoder
+    }
+    const size = text.ByteLen(call.Signature)
+    var index u64 = 0
+    while index < size {
+        const code = text.ByteAt(call.Signature, index) else {
+            return out
+        }
+        index += 1
+        if code == 115 {
+            out.Append(reader.String())
+        }
+        if code == 98 {
+            if reader.Bool() {
+                out.Append("true")
+            } else {
+                out.Append("false")
+            }
+        }
+        if code == 104 {
+            // The descriptor itself is taken from the bus.
+            discard reader.Uint32()
+            out.Append("")
+        }
+    }
+    out
+}
+
+fn messageBytes(call dbus.Message) own bytes.Bytes {
+    const opened = call.Arguments()
+    var reader = match opened {
+        None: {
+            return bytes.FromText("")
+        }
+        Some(decoder): decoder
+    }
+    const end = reader.BeginArray(1)
+    const made = bytes.NewBuilder(64) else {
+        return bytes.FromText("")
+    }
+    var builder = made
+    while reader.More(end) {
+        const value = u64.From(reader.Byte())
+        // A builder that cannot grow leaves the message short, and a
+        // short message is refused as not a sign-in message.
+        discard builder.WriteByte(value)
+    }
+    const finished = builder.Finish() else {
+        return bytes.FromText("")
+    }
+    finished
+}
+
+methods Daemon {
+    fn route(&self, call dbus.Message) void {
+        const table = self.exports()
+        const resolved = table.Resolve(call)
+        if resolved.Pings() {
+            self.bus.Answer(call, busservice.PeerReply(call, self.bus.ServerID))
+            return
+        }
+        if resolved.Lists() {
+            self.bus.Answer(call, busservice.TextReply(call, table.Children(call.Path)))
+            return
+        }
+        if !resolved.Reaches() {
+            self.bus.Answer(call, resolved.Refusal(call))
+            return
+        }
+        if resolved.Interface == introspectableInterface() {
+            self.bus.Answer(call, busservice.TextReply(call, description()))
+            return
+        }
+        if resolved.Interface == propertiesInterface() {
+            const values = self.propertyValues()
+            self.bus.Answer(call, busservice.ReadOnlyProperties(call, keyInterface(), values))
+            return
+        }
+        self.method(call)
+    }
+
+    fn laneBusy(self, lane String) bool {
+        if lane == "key" return self.keyBusy
+        if lane == "sync" return self.syncBusy
+        if lane == "move" return self.moveBusy
+        false
+    }
+
+    fn setLane(&self, lane String, busy bool) void {
+        if lane == "key" {
+            self.keyBusy = busy
+        }
+        if lane == "sync" {
+            self.syncBusy = busy
+        }
+        if lane == "move" {
+            self.moveBusy = busy
+        }
+    }
+
+    // Runs a call, or keeps it until the lock it takes is free.
+    fn method(&self, call dbus.Message) void {
+        if self.laneBusy(laneOf(call.Member)) {
+            match call.Copy() {
+                Some(kept): self.waiting.Enqueue($kept)
+                None: self.bus.Answer(call, busservice.Failed(call, "out of memory"))
+            }
+            return
+        }
+        self.perform(call)
+    }
+
+    // Runs the calls that waited for a lock that is free now, in the
+    // order they came.
+    fn release(&self) void {
+        var count = self.waiting.Len()
+        while count > 0 {
+            count -= 1
+            const next = self.waiting.Dequeue()
+            const call = match next {
+                None: {
+                    return
+                }
+                Some(found): found
+            }
+            if self.laneBusy(laneOf(call.Member)) {
+                self.waiting.Enqueue($call)
+                continue
+            }
+            self.perform(call)
+        }
+    }
+
+    fn callerOf(&self, call dbus.Message) i64 {
+        match self.bus.ConnectionUser(call.Sender) {
+            Ok(user): i64.From(user)
+            Err(error): 0 - 1
+        }
+    }
+
+    fn perform(&self, call dbus.Message) void {
+        const caller = self.callerOf(call)
+        if runsAsJob(call.Member) {
+            self.startJob(call, caller)
+            return
+        }
+        const reply = self.inline(call, caller)
+        match reply {
+            Some(answer): self.bus.Answer(call, $answer)
+            // The answer comes later: polkit or a rescue is awaited.
+            None: {}
+        }
+    }
+
+    // Answers a method that never waits for long. Nothing means the
+    // answer comes later.
+    fn inline(&self, call dbus.Message, caller i64) Option<own dbus.Message> {
+        const name = text.Copy(call.Member)
+        if listed("Architectures BadgeAllowed Devices Drives RescueTargets", name) {
+            return .Some(self.listing(call, caller))
+        }
+        self.acting(call, caller)
+    }
+
+    // Answers the methods that list what this computer knows.
+    fn listing(&self, call dbus.Message, caller i64) own dbus.Message {
+        const name = text.Copy(call.Member)
+        if name == "Architectures" {
+            var shape = busservice.NewShape("as")
+            const all = key.Architectures()
+            shape.Count(all.Len())
+            var index = 0
+            while index < all.Len() {
+                shape.Text(all.At(index))
+                index += 1
+            }
+            return busservice.ShapedReply(call, shape)
+        }
+        if name == "BadgeAllowed" {
+            return busservice.ShapedReply(call, flagShape(self.core.BadgeAllowed()))
+        }
+        if name == "Devices" return busservice.ShapedReply(call, self.core.Devices())
+        if name == "Drives" return listReply(call, self.core.Drives(caller))
+        listReply(call, self.core.RescueTargets(caller))
+    }
+
+    // Answers the methods that act at once, or later when polkit or a
+    // rescue is awaited.
+    fn acting(&self, call dbus.Message, caller i64) Option<own dbus.Message> {
+        const name = text.Copy(call.Member)
+        const given = argumentTexts(call)
+        if name == "IdentitySign" return self.identitySign(call, caller)
+        if name == "Rescue" return self.rescue(call, caller, given.At(0))
+        if listed("EndBadge EndRescue ForgetIdentityKey IdentityKey Inspect", name) {
+            return .Some(self.keyAction(call, caller, given))
+        }
+        .Some(self.settingAction(call, caller, given))
+    }
+
+    // Answers the methods that look at or close one Key.
+    fn keyAction(&self, call dbus.Message, caller i64, given texts.List) own dbus.Message {
+        const name = text.Copy(call.Member)
+        if name == "EndBadge" return voidResult(call, self.core.EndBadge(caller))
+        if name == "EndRescue" return voidResult(call, self.core.EndRescue(caller))
+        if name == "ForgetIdentityKey" {
+            return voidResult(call, self.core.ForgetIdentityKey(caller))
+        }
+        if name == "IdentityKey" return self.identityKey(call, caller)
+        shapeResult(call, self.core.Inspect(given.At(0)))
+    }
+
+    // Answers the methods that change what this computer trusts or
+    // report the state of a sync or a move.
+    fn settingAction(
+        &self,
+        call dbus.Message,
+        caller i64,
+        given texts.List
+    ) own dbus.Message {
+        const name = text.Copy(call.Member)
+        if name == "SecurityKeys" return shapeResult(call, self.core.SecurityKeys(given.At(0)))
+        if name == "Lock" return voidResult(call, self.core.Lock(given.At(0)))
+        if name == "Revoke" {
+            return voidResult(call, self.core.Revoke(given.At(0), given.At(1)))
+        }
+        if name == "Trust" {
+            const trusted = self.core.Trust(caller, given.At(0), given.At(1), given.At(2))
+            return voidResult(call, trusted)
+        }
+        if name == "SetBadgeAllowed" {
+            const on = given.At(0) == "true"
+            return voidResult(call, self.core.SetBadgeAllowed(caller, on))
+        }
+        if name == "MoveHomeState" {
+            const state = self.core.MoveHomeState(caller, given.At(0), given.At(1), given.At(2))
+            return textResult(call, state)
+        }
+        if name != "StartupSync" return busservice.UnknownMethod(call)
+        const state = self.core.StartupSync(caller, given.At(0)) else problem {
+            return failureReply(call, problem)
+        }
+        var values = texts.NewList()
+        values.Append(text.Copy(state.Direction))
+        values.Append(text.Copy(state.KeyVersion))
+        values.Append(text.Copy(state.PCVersion))
+        textsReply(call, values)
+    }
+}

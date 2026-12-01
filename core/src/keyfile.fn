@@ -35,7 +35,7 @@ enum FileError {
     Failed(reason String)
 }
 
-// Says in words what went wrong, as the Go original says it.
+// Says in words what went wrong.
 fn DescribeFile(error FileError) String {
     match error {
         NoKey: "not a Sinty Key"

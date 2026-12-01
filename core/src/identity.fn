@@ -88,7 +88,7 @@ fn zeroed(path String, data bytes.Bytes) void {
     const size = data.Len() else {
         return
     }
-    // The Go original wipes on a best effort basis.
+    // Wiping is best effort.
     discard WriteFileMode(path, zeroBytes(size), 384)
 }
 

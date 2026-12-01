@@ -94,11 +94,11 @@ test "a backup brings the files back with the recovery code" {
     const wrapped = Wrap(master, NormalizeCode(code)) else {
         panic("wrap")
     }
-    const path = "testdata/run-backup-round/key.bak"
+    const path = scratch("run-backup-round/key.bak")
     writeBackupFile(path, tree, texts.Hex(wrapped), master)
     const data = backupBytes(path)
     expect(!holds(data, "hello") && !holds(data, "0123456789abcdef0123"))
-    const out = "testdata/run-backup-round/out"
+    const out = scratch("run-backup-round/out")
     const said = backupSays(path, code, out)
     expect(said == "id abc master " + texts.Hex(master))
     expect(sameTree(out))
@@ -142,7 +142,7 @@ test "a damaged backup is refused as damaged" {
     const wrapped = Wrap(master, NormalizeCode(code)) else {
         panic("wrap")
     }
-    const base = "testdata/run-backup-damage/"
+    const base = scratch("run-backup-damage/")
     writeBackupFile(base + "key.bak", tree, texts.Hex(wrapped), master)
     damagedCopy(base + "key.bak", base + "flipped.bak", true)
     damagedCopy(base + "key.bak", base + "truncated.bak", false)
@@ -154,7 +154,7 @@ test "a damaged backup is refused as damaged" {
     expect(refused == "open: not a Sinty Key backup")
 }
 
-test "a backup made by the Go original opens here" {
+test "a backup made by an earlier release opens here" {
     const out = freshRoot("backup-go") + "/out"
     const code = "0123456789ABCDEFGHJKMNPQRS"
     const said = backupSays("testdata/go/backup.bak", code, out)
@@ -168,7 +168,7 @@ test "a backup made by the Go original opens here" {
     expect(sameTree(out))
 }
 
-test "a backup made here is left for the Go original to open" {
+test "a backup made here opens in an earlier release" {
     const tree = backupTree("backup-cross")
     const master = texts.FromHex(
         "4343434343434343434343434343434343434343434343434343434343434343"
@@ -179,7 +179,7 @@ test "a backup made here is left for the Go original to open" {
         panic("wrap")
     }
     writeBackupFile(
-        "testdata/out-backup.bak",
+        scratch("out-backup.bak"),
         tree,
         texts.Hex(wrapped),
         master

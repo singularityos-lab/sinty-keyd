@@ -1,0 +1,184 @@
+package sinty.keyd
+
+import busservice
+import dbus
+import sinty.key
+import std.bytes
+import std.text
+
+// A signing that waits for the person to confirm it through polkit.
+struct confirmation {
+    serial u32
+    call own dbus.Message
+    caller i64
+}
+
+fn bytesReply(call dbus.Message, data bytes.Bytes, flag Option<bool>) own dbus.Message {
+    var reply = dbus.NewReturn(call)
+    const created = dbus.NewEncoder()
+    var body = match created {
+        None: {
+            return busservice.Failed(call, "out of memory")
+        }
+        Some(encoder): encoder
+    }
+    const size = data.Len() else {
+        return busservice.Failed(call, "out of memory")
+    }
+    const mark = body.BeginArray(1)
+    var index u64 = 0
+    while index < size {
+        const value = data.At(index) else {
+            return busservice.Failed(call, "out of memory")
+        }
+        const small = u8.From(value) else {
+            return busservice.Failed(call, "out of memory")
+        }
+        body.Byte(small)
+        index += 1
+    }
+    body.EndArray(mark)
+    var signature = "ay"
+    match flag {
+        None: {}
+        Some(value): {
+            body.Bool(value)
+            signature = "ayb"
+        }
+    }
+    if !reply.SetArguments(signature, $body) {
+        return busservice.Failed(call, "reply too large")
+    }
+    reply
+}
+
+fn notConfirmed(call dbus.Message) own dbus.Message {
+    const problem = key.Failure { Name = "NotConfirmed" Text = "not confirmed" }
+    failureReply(call, problem)
+}
+
+methods Daemon {
+    fn identityKey(&self, call dbus.Message, caller i64) own dbus.Message {
+        match self.core.IdentityKey(caller) {
+            Ok(found): bytesReply(call, found.Point, .Some(found.Hardware))
+            Err(problem): failureReply(call, problem)
+        }
+    }
+
+    fn sign(&self, call dbus.Message, caller i64) own dbus.Message {
+        const message = messageBytes(call)
+        match self.core.IdentitySign(caller, message) {
+            Ok(signature): bytesReply(call, signature, .None)
+            Err(problem): failureReply(call, problem)
+        }
+    }
+
+    // Signs a sign-in message, asking the person through polkit first
+    // when the message acts for them.
+    fn identitySign(&self, call dbus.Message, caller i64) Option<own dbus.Message> {
+        if caller < 0 {
+            const problem = key.Failure { Name = "NotAllowed" Text = "no bus" }
+            return .Some(failureReply(call, problem))
+        }
+        const acts = match key.IdentityNeedsConfirm(messageBytes(call)) {
+            Ok(found): found
+            Err(problem): {
+                return .Some(failureReply(call, problem))
+            }
+        }
+        if !acts || caller == 0 return .Some(self.sign(call, caller))
+        if !self.bus.PolkitKnown() return .Some(notConfirmed(call))
+        const question = busservice.PolkitQuestion(call.Sender, key.IdentityAction(), true)
+        const message = match question {
+            None: {
+                return .Some(notConfirmed(call))
+            }
+            Some(found): found
+        }
+        const kept = match call.Copy() {
+            None: {
+                return .Some(busservice.Failed(call, "out of memory"))
+            }
+            Some(found): found
+        }
+        const serial = self.bus.Send($message) else {
+            return .Some(notConfirmed(call))
+        }
+        self.confirming.Enqueue(own confirmation { serial = serial call = kept caller = caller })
+        .None
+    }
+
+    // Goes on with the signing polkit answered for.
+    fn confirmed(&self, reply dbus.Message) void {
+        var count = self.confirming.Len()
+        while count > 0 {
+            count -= 1
+            const next = self.confirming.Dequeue()
+            const waiting = match next {
+                None: {
+                    return
+                }
+                Some(found): found
+            }
+            if waiting.serial != reply.ReplySerial {
+                self.confirming.Enqueue($waiting)
+                continue
+            }
+            var allowed = false
+            match busservice.PolkitAnswer(reply) {
+                Some(authorized): {
+                    allowed = authorized
+                }
+                None: {}
+            }
+            if allowed {
+                const signed = self.sign(waiting.call, waiting.caller)
+                self.bus.Answer(waiting.call, $signed)
+                return
+            }
+            self.bus.Answer(waiting.call, notConfirmed(waiting.call))
+            return
+        }
+    }
+
+    // Starts a rescue and keeps the call until the rescue is ready or
+    // fails to start.
+    fn rescue(&self, call dbus.Message, caller i64, device String) Option<own dbus.Message> {
+        match self.core.Rescue(caller, device) {
+            Ok: {}
+            Err(problem): {
+                return .Some(failureReply(call, problem))
+            }
+        }
+        match call.Copy() {
+            Some(kept): self.rescuing.Enqueue($kept)
+            None: {
+                return .Some(busservice.Failed(call, "out of memory"))
+            }
+        }
+        .None
+    }
+
+    fn pollRescue(&self) void {
+        match self.core.PollRescue() {
+            Ready(socket): {
+                const path = text.Copy(socket)
+                self.answerRescue(.Ok(path))
+            }
+            Failed(problem): {
+                self.answerRescue(.Err(copied(problem)))
+            }
+            _: {}
+        }
+    }
+
+    fn answerRescue(&self, outcome Result<String, key.Failure>) void {
+        const next = self.rescuing.Dequeue()
+        match next {
+            None: {}
+            Some(call): {
+                self.bus.Answer(call, textResult(call, outcome))
+            }
+        }
+    }
+}

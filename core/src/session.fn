@@ -287,7 +287,7 @@ methods Service {
         match self.mounter.Mount(node, root, "", false) {
             Ok: .Ok(root)
             Err(problem): {
-                // The Go original drops a failure to remove the place.
+                // A failure to remove the place is dropped.
                 discard linux.RemovePath(root)
                 .Err(text.Copy(problem.Text))
             }
@@ -304,7 +304,7 @@ methods Service {
                 }
             }
         }
-        // The Go original drops a failure to remove the place.
+        // A failure to remove the place is dropped.
         discard linux.RemovePath(target)
         if root != "" {
             self.closeBadgeKey(root)
@@ -314,7 +314,7 @@ methods Service {
             Ok: {}
             Err(error): logLine("badge account: " + DescribeBadge(error))
         }
-        // The Go original drops a failure to remove the ticket.
+        // A failure to remove the ticket is dropped.
         discard linux.RemovePath(join(self.badgeDir(), "ticket"))
     }
 
@@ -327,7 +327,7 @@ methods Service {
             Ok: {}
             Err(problem): logLine("badge key: " + problem.Text)
         }
-        // The Go original drops a failure to remove the place.
+        // A failure to remove the place is dropped.
         discard linux.RemovePath(root)
         const index = self.opened.find(root)
         if index >= 0 {
@@ -372,7 +372,7 @@ methods Service {
             const pid = i32.From(number) else {
                 continue
             }
-            // The Go original drops a failure to signal one of them.
+            // A failure to signal one of them is dropped.
             discard linux.Signal(pid, 15)
         }
     }
@@ -396,7 +396,7 @@ methods Service {
         const root = text.Copy(self.session.root)
         const target = self.badgeTarget()
         if self.session.removed {
-            // The Go original ignores both unmounts: they may be gone.
+            // Both unmounts are ignored: they may be gone.
             discard self.mounter.Unmount(target)
             discard self.mounter.Unmount(root)
             const index = self.opened.find(root)

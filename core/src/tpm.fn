@@ -15,11 +15,11 @@ enum TPMError {
     WrongPIN
     // The TPM refuses after too many attempts.
     LockedOut
-    // Anything else, worded as the Go original words it.
+    // Anything else, in words.
     Failed(reason String)
 }
 
-// Says in words what went wrong, as the Go original says it.
+// Says in words what went wrong.
 fn DescribeTPM(error TPMError) String {
     match error {
         Unavailable: "no TPM"
@@ -184,8 +184,7 @@ fn xorWith(data bytes.Bytes, mask bytes.Bytes) own bytes.Bytes {
     made
 }
 
-// A TPM made of software for tests, the same as the Go original's fake:
-// it seals by masking with a hash of its name and the PIN, and counts the
+// A TPM made of software for tests: it seals by masking with a hash of its name and the PIN, and counts the
 // wrong PINs it saw.
 struct FakeTPM implements TPM {
     // Names the computer.

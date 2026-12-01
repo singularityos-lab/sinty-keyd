@@ -24,11 +24,11 @@ enum BackupError {
     WrongCode
     // The backup was damaged or changed, and how when it is known.
     Damaged(detail String)
-    // Anything else, in the words of the Go original.
+    // Anything else, in words.
     Failed(reason String)
 }
 
-// Says what went wrong, as the Go original says it.
+// Says what went wrong.
 fn DescribeBackup(error BackupError) String {
     match error {
         NotBackup: "not a Sinty Key backup"

@@ -110,8 +110,8 @@ methods Service {
             if StillMounted(root, points, self.config.Mounts) continue
             const data = join(root, DataDir())
             const id = text.Copy(self.opened.ids.At(index))
-            // The Go original drops the key whether or not removing it
-            // worked: the drive is gone.
+            // The key is dropped whether or not removing it worked: the
+            // drive is gone.
             discard self.crypt.RemoveKey(data, id)
             self.opened.remove(index)
             changed = true

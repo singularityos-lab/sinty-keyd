@@ -37,7 +37,7 @@ enum BadgeError {
     Failed(reason String)
 }
 
-// Says in words what went wrong, as the Go original says it.
+// Says in words what went wrong.
 fn DescribeBadge(error BadgeError) String {
     match error {
         Unverified(detail): {
@@ -145,7 +145,7 @@ fn BadgeVerified(sysroot String) Result<void, BadgeError> {
 }
 
 // Writes a file through a temporary one beside it that takes the owner
-// and mode of the file it replaces, as the Go original's writeAtomic does.
+// and mode of the file it replaces.
 fn writeAtomic(path String, data bytes.Bytes, mode u32) Result<void, String> {
     const temporary = path + ".sinty-badge"
     const flags = linux.WriteOnlyFlag() | linux.CreateFlag() |
@@ -483,7 +483,7 @@ fn ProcessesOf(proc String, user u64) texts.List {
 
 // Mounts a directory again at another place with the files of one user
 // and group on the disk shown as another user and group, nosuid and
-// nodev, failing in the words of the Go original.
+// nodev.
 fn MountMappedHome(
     source String,
     target String,

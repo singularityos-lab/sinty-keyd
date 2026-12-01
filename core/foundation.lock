@@ -1,7 +1,7 @@
 format foundation.lock/v1
 root sinty.key 1.0.0
 target linux
-package busservice 0.1.15 sha256:3ba0e66ba5093fcd70accdedaf719c03bd444064e36137467f1201c60967f945 registry foundation
+package busservice 0.1.16 sha256:1e3e237fccd399449c349a73b85ba44799606960ec5a2a24e07577dc8381ccb9 registry foundation
 package crypto 0.1.0 sha256:8d57056fe53b7cafe19d0f8f19dc126a37f576889b7eecbe81fb1359d110b8c3 registry foundation
 package dbus 0.1.4 sha256:c59768dbce11f6f46ffa0274d26b6bbf73e5770f62c09678ac0f9d2e5eebc447 registry foundation
 package fido2 0.1.0 sha256:20604b090530400f454c25337e9b72ccc2afd19882e036b103e1b31cdc48d95a registry foundation

@@ -114,8 +114,8 @@ fn WalVersion(path String) Result<String, String> {
     .Ok(current)
 }
 
-// Reads the number a version ends with, as the Go original's versionNum;
-// a version without one is an error.
+// Reads the number a version ends with; a version without one is an
+// error.
 fn VersionNumber(version String) Result<i64, String> {
     const size = text.ByteLen(version)
     var start = size
@@ -442,7 +442,7 @@ methods Service {
             return .Err(problem)
         }
         const result = self.runSync(&progress, device, wanted, mounts, out)
-        // The Go original drops a failure to remove the export.
+        // A failure to remove the export is dropped.
         discard fs.RemoveTree(out, 65536, 64)
         result
     }

@@ -40,7 +40,7 @@ fn written(name String, mac String) String {
         }
     }
     if header.MAC != mac return "mac " + header.MAC
-    const out = "testdata/out-" + name
+    const out = scratch("out-" + name)
     match WriteHeader(out, header) {
         Ok: {}
         Err(error): {
@@ -101,7 +101,7 @@ test "headers read as Go reads them" {
         index += 1
     }
     if wrong != "" {
-        match WriteReplacing("testdata", ".wrong-", "testdata/out-wrong", wrong) {
+        match WriteReplacing(scratch(""), ".wrong-", scratch("out-wrong"), wrong) {
             Ok: {}
             Err(reason): {}
         }
@@ -191,7 +191,7 @@ test "a Key made by Go opens here and one made here opens in Go" {
     var keys = NewSoftKeys()
     var key = reopen(root)
     const master = masterOf(key.Unlock(&none, &keys, "482915"))
-    WriteFileMode("testdata/out-made-here.txt", bytes.FromText(master), 420) else reason {
+    WriteFileMode(scratch("out-made-here.txt"), bytes.FromText(master), 420) else reason {
         panic(reason)
     }
 }

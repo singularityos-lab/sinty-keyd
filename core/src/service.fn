@@ -30,7 +30,7 @@ fn errorPrefix() String {
 struct Failure {
     // Holds the error name after `dev.sinty.Key1.Error.`.
     Name String
-    // Holds the text, as the Go original words it.
+    // Holds the text.
     Text String
 
     // Returns the whole D-Bus error name.
@@ -86,7 +86,7 @@ fn keyName(error KeyError) String {
     }
 }
 
-// Turns what went wrong with a Key into the error the Go original sends.
+// Turns what went wrong with a Key into the error the bus sends.
 fn KeyFailure(error KeyError) Failure {
     failure(keyName(error), Describe(error))
 }
@@ -104,8 +104,7 @@ fn backupName(error BackupError) String {
     }
 }
 
-// Turns what went wrong with a backup into the error the Go original
-// sends.
+// Turns what went wrong with a backup into the error the bus sends.
 fn BackupFailure(error BackupError) Failure {
     failure(backupName(error), DescribeBackup(error))
 }
@@ -159,7 +158,7 @@ fn NewKernelCrypt() own KernelCrypt {
 // Why a mount or an unmount failed: its text, and the error number it
 // wraps, which Go's errors.Is matches, or 0.
 struct MountError {
-    // Holds the text, as the Go original words it.
+    // Holds the text.
     Text String
     // Holds the error number, or 0 when there is none.
     Code i32
@@ -200,7 +199,7 @@ fn mountFlags(readOnly bool) u64 {
 }
 
 // Mounts with the mount system call, trying each file system a Key can
-// use in turn, as the Go original does.
+// use in turn.
 struct SystemMounter implements Mounter {
     // Holds nothing; the kernel keeps the mounts.
     unused bool

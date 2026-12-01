@@ -263,7 +263,7 @@ fn SortedNames(directory String) texts.List {
 }
 
 // Overwrites every file of a scratch directory with zeros, then removes
-// the directory, as the Go original's wipeDir does.
+// the directory.
 fn wipeDirectory(directory String) void {
     const opened = fs.OpenDir(directory) else {
         return

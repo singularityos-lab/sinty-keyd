@@ -14,8 +14,7 @@ fn KindKey() String {
     "key"
 }
 
-// Writes a line to the log, as the Go original's log.Printf does with
-// its prefix.
+// Writes a line to the log, with the daemon's prefix.
 fn logLine(message String) void {
     // Nothing can be done about a standard error that is closed.
     discard io.WriteStderrText("sinty-keyd: " + message + "\n")
@@ -255,8 +254,7 @@ fn readTrustNumber(
     }
 }
 
-// Reads a list of trusted devices as json.Unmarshal reads it into
-// []Device; any failure gives nothing, as the Go original treats it.
+// Reads a list of trusted devices; any failure gives nothing.
 fn parseTrust(data bytes.Bytes) trustList {
     var out = noTrust()
     const made = gojson.NewDecoder(data) else {
@@ -335,7 +333,7 @@ methods Service {
     }
 
     fn saveQuietly(self, &list trustList) void {
-        // The Go original drops a failure to save the trusted devices.
+        // A failure to save the trusted devices is dropped.
         discard self.saveTrust(&list)
     }
 

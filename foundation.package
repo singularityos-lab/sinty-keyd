@@ -1,0 +1,12 @@
+format foundation.package/v1
+name sinty.keyd
+version 1.0.0
+language 1
+source src
+dependency sinty.key 1.0.0 path core
+dependency busservice ^0.1.16 registry foundation
+dependency dbus ^0.1.4 registry foundation
+dependency flags ^0.1.0 registry foundation
+dependency linux ^0.1.33 registry foundation
+dependency sysfiles ^0.1.4 registry foundation
+dependency texts ^0.1.8 registry foundation

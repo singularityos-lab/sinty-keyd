@@ -17,7 +17,7 @@ enum SealError {
     Failed
 }
 
-// Says in words what went wrong, as the Go original says it.
+// Says in words what went wrong.
 fn DescribeSeal(error SealError) String {
     match error {
         WrongSecret: "wrong secret"
@@ -146,7 +146,7 @@ fn CodeOf(raw bytes.Bytes) String {
 
 // Turns a typed recovery code into the bytes it stands for: letters in
 // upper case, spaces and dashes dropped, O read as 0 and I and L as 1, in
-// groups of five. Like the Go original, a character beyond ASCII counts as
+// groups of five. A character beyond ASCII counts as
 // the low byte of its code point.
 fn NormalizeCode(code String) own bytes.Bytes {
     var hex = ""

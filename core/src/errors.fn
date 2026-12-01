@@ -41,7 +41,7 @@ enum KeyError {
     Failed(reason String)
 }
 
-// Says in words what went wrong, as the Go original says it.
+// Says in words what went wrong.
 fn Describe(error KeyError) String {
     match error {
         Exists: "this drive is already a Sinty Key"

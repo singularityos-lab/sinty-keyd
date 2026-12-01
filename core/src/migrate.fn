@@ -57,11 +57,11 @@ struct Owner {
 enum MoveError {
     // The copy does not match the original, and where.
     Changed(detail String)
-    // Anything else, in the words of the Go original.
+    // Anything else, in words.
     Failed(reason String)
 }
 
-// Says what went wrong, as the Go original says it.
+// Says what went wrong.
 fn DescribeMove(error MoveError) String {
     match error {
         Changed(detail): "the copy does not match the original" + detail
@@ -292,7 +292,7 @@ fn sameTime(first linux.RootEntry, second linux.RootEntry) bool {
         first.ModifiedNanoseconds == second.ModifiedNanoseconds
 }
 
-// Copies one tree into another as the Go original's migrate.Copy does.
+// Copies one tree into another.
 struct copier {
     from linux.Root
     to linux.Root
@@ -501,8 +501,7 @@ fn hasPartSuffix(path String) bool {
     size >= tail && texts.Slice(path, size - tail, size) == partSuffix()
 }
 
-// Copies a tree into a destination, as the Go original's migrate.Copy
-// does: the journal marks the copy, finished files are kept, and each
+// Copies a tree into a destination: the journal marks the copy, finished files are kept, and each
 // file is written to a part file renamed into place.
 fn MoveCopy(
     source String,
@@ -622,7 +621,7 @@ fn checkPath(
 }
 
 // Checks a copy against its original byte for byte and marks it
-// verified, as the Go original's migrate.Verify does.
+// verified.
 fn MoveVerify(
     source String,
     destination String,
@@ -676,7 +675,7 @@ fn verifyTree(
 }
 
 // Empties the source of a verified move after checking the copy once
-// more, then ends the move, as the Go original's RemoveSource does.
+// more, then ends the move.
 fn MoveRemoveSource(
     source String,
     destination String,

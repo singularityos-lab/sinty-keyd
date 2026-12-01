@@ -1,0 +1,41 @@
+package sinty.key
+
+import std.text
+import texts
+
+fn noteNames(&daemon Service) String {
+    var out = ""
+    var more = true
+    while more {
+        match daemon.NextNote() {
+            Some(found): {
+                out += text.Copy(found.Name) + " "
+            }
+            None: {
+                more = false
+            }
+        }
+    }
+    out
+}
+
+test "a job's copy of the open Keys comes back with the changes told" {
+    const place = settingFor("state")
+    var keys = NewSoftKeys()
+    var daemon = serviceFor(place, "")
+    var worker = serviceFor(place, "")
+    daemon.Exported()
+    worker.LoadState(daemon.SaveState())
+    expect(textFailure(worker.Create(&keys, place.drive, "482915")) == "")
+    const saved = worker.SaveState()
+    expect(text.StartsWith(saved, "open "))
+    daemon.AdoptState(saved)
+    expect(daemon.Unlocked().Len() == 1 && daemon.Unlocked().At(0) == place.drive)
+    expect(noteNames(&daemon) == "Unlocked ")
+    daemon.AdoptState(daemon.SaveState())
+    expect(noteNames(&daemon) == "")
+    expect(failureName(daemon.Lock(place.drive)) == "")
+    expect(daemon.Unlocked().Len() == 0)
+    expect(TextField(HexField("a b\tc")) == "a b\tc" && TextField("zz") == "")
+    expect(HexField("") == "x" && texts.Fields(HexField("") + " " + HexField("a")).Len() == 2)
+}

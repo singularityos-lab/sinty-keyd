@@ -189,7 +189,7 @@ fn PartName(disk String, number i32) String {
 }
 
 // Turns a failure that says the drive cannot be written into the one
-// that says the drive is worn out, as the Go original's driveError.
+// that says the drive is worn out.
 fn DriveFailure(problem Failure) Failure {
     const words = texts.Lower(problem.Text)
     if text.Contains(words, "input/output error") ||
@@ -216,8 +216,7 @@ fn firstArgument(arguments String) String {
     text.Copy(parts.At(0))
 }
 
-// Runs a tool and words its failure as `name: what it printed`, as the
-// Go original's tool does.
+// Runs a tool and words its failure as `name: what it printed`.
 fn RunDriveTool(arguments String) Result<void, String> {
     const name = firstArgument(arguments)
     if linux.FindProgram(name) == "" return .Err(notFound(name))
@@ -262,8 +261,7 @@ struct Step {
     Files bool
 }
 
-// Runs a step, turning what it prints into progress as the Go original's
-// runSteps does: `file i n name` lines cover the first tenth of the
+// Runs a step, turning what it prints into progress: `file i n name` lines cover the first tenth of the
 // step's span and `progress p` lines the rest.
 fn RunStep(&progress DriveProgress, device String, step Step) Result<void, String> {
     const name = firstArgument(step.Arguments)
@@ -304,8 +302,8 @@ fn reportLine(
     if step.Files && fields.Len() == 4 && fields.At(0) == "file" {
         const files = atoiZero(fields.At(2))
         const index = atoiZero(fields.At(1))
-        // The Go original divides by files - 1 and steps from index - 1,
-        // which only makes sense from the first of two files on.
+        // Progress divides by files - 1 and steps from index - 1, which
+        // only makes sense from the first of two files on.
         if index >= 1 && files >= 2 && index < files {
             const before = u32.From(index - 1) else {
                 return files
@@ -613,10 +611,9 @@ methods Service {
         feedTool("sfdisk\0--quiet\0" + device + "\0", "label: gpt\n,,L\n") else reason {
             return .Err(failed(reason))
         }
-        // The Go original goes on when the kernel already knows the new
-        // table.
+        // The kernel may already know the new table.
         discard RunDriveTool("partprobe\0" + device + "\0")
-        // The Go original goes on when udev has nothing to settle.
+        // Udev may have nothing to settle.
         discard RunDriveTool("udevadm\0settle\0")
         const making = "mkfs.ext4\0-F\0-q\0-O\0encrypt\0-L\0" + KeyLabel() +
             "\0" + part + "\0"
@@ -633,9 +630,9 @@ methods Service {
         }
         const user = atoiZero(target.User.Uid)
         const group = atoiZero(target.User.Gid)
-        // The Go original drops a failure to hand the Key over.
+        // A failure to hand the Key over is dropped.
         discard linux.ChangeOwner(root, user, group)
-        // The Go original drops a failure to close the Key to others.
+        // A failure to close the Key to others is dropped.
         discard linux.ChangeMode(root, 448)
         .Ok(root)
     }
@@ -715,7 +712,7 @@ methods Service {
             return .Err(problem)
         }
         self.ReportStartup(&health, device, .None)
-        // The Go original drops a failure to remove the download.
+        // A failure to remove the download is dropped.
         discard fs.RemoveTree(directory, 65536, 64)
         .Ok
     }

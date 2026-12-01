@@ -5,8 +5,28 @@ import std.fs
 import std.text
 import texts
 
+// Names where a test keeps what it writes, out of the package so a
+// build of it never meets the files a test left behind.
+fn scratch(name String) String {
+    var base = "/tmp"
+    const lines = texts.Split(linux.Environment(), 0)
+    var index = 0
+    while index < lines.Len() {
+        const entry = lines.At(index)
+        if text.StartsWith(entry, "TMPDIR=") && text.ByteLen(entry) > 7 {
+            base = texts.Slice(entry, 7, text.ByteLen(entry))
+        }
+        index += 1
+    }
+    const directory = base + "/sinty-key-tests"
+    MakeAll(directory, 448) else reason {
+        panic(reason)
+    }
+    directory + "/" + name
+}
+
 fn freshRoot(name String) String {
-    const root = "testdata/run-" + name
+    const root = scratch("run-" + name)
     match fs.RemoveTree(root, 65536, 64) {
         Ok: {}
         // Nothing was there yet.

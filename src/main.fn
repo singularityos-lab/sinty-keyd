@@ -1,0 +1,176 @@
+package sinty.keyd
+
+import busservice
+import flags
+import linux
+import sinty.key
+import std.env
+import std.io
+import std.text
+import sysfiles
+import texts
+
+fn note(message String) void {
+    // Nothing can be done about a standard error that is closed.
+    discard io.WriteStderrText("sinty-keyd: " + message + "\n")
+}
+
+// Ends the program the way Go's log.Fatalf does.
+fn fatal(message String) i32 {
+    note(message)
+    1
+}
+
+// Names the variable that starts this program as a job of the daemon.
+fn jobVariable() String {
+    "SINTY_KEYD_JOB"
+}
+
+fn options() flags.Set {
+    var program = sysfiles.ProgramName()
+    if program == "" {
+        program = "sinty-keyd"
+    }
+    var set = flags.NewSet(program)
+    set.String("state", "/run/sinty-keyd", "private directory for TPM operations")
+    set.String("trust", "/var/lib/sinty-keyd/trusted.json", "devices this computer trusts")
+    set.Bool(
+        "no-tpm",
+        false,
+        "never remember computers, every unlock is a guest unlock"
+    )
+    set.String(
+        "attach-users",
+        "greeter",
+        "comma-separated users allowed to attach a Key at login"
+    )
+    set.String(
+        "identity",
+        "/var/lib/sinty-keyd/identity",
+        "device keys for Sinty sign-ins, one directory per user"
+    )
+    set
+}
+
+fn configFrom(set flags.Set) key.Config {
+    var config = key.DefaultConfig()
+    config.TrustFile = set.Text("trust")
+    config.AttachUsers = texts.Split(set.Text("attach-users"), 44)
+    config.IdentityDir = set.Text("identity")
+    config
+}
+
+// Makes the service the daemon and its jobs work with, with the TPM
+// behind the helper when there is one.
+fn serviceFrom(set flags.Set, hasTPM bool) own key.Service {
+    const config = configFrom(set)
+    if hasTPM {
+        return key.NewService(
+            $config,
+            key.NewHelperTPM(set.Text("state")),
+            true,
+            key.NewKernelCrypt(),
+            key.NewSystemMounter(),
+            key.NewSystemBadges()
+        )
+    }
+    key.NewService(
+        $config,
+        key.NewNoTPM(),
+        false,
+        key.NewKernelCrypt(),
+        key.NewSystemMounter(),
+        key.NewSystemBadges()
+    )
+}
+
+// Tells whether the computer has a TPM the daemon can use, saying why
+// not.
+fn probeTPM(set flags.Set) bool {
+    if set.On("no-tpm") return false
+    var helper = key.NewHelperTPM(set.Text("state"))
+    match helper.Fingerprint() {
+        Ok(found): true
+        Err(error): {
+            note("no TPM, guest unlock only: " + key.DescribeTPM(error))
+            false
+        }
+    }
+}
+
+fn running(name String) bool {
+    const found = env.Get(name) else {
+        return false
+    }
+    match found {
+        None: false
+        Some(value): value == "1"
+    }
+}
+
+fn argumentVector(given texts.List) String {
+    var out = "/proc/self/exe\0"
+    var index = 0
+    while index < given.Len() {
+        out += given.At(index) + "\0"
+        index += 1
+    }
+    out
+}
+
+// Connects to the system bus, trying again every second until it can.
+fn connect() own busservice.Bus {
+    var attempt = 0
+    while true {
+        match busservice.Dial(busservice.SystemSocket()) {
+            Ok(bus): {
+                return bus
+            }
+            Err(reason): {
+                if attempt % 10 == 0 {
+                    note("system bus not ready: " + reason)
+                }
+            }
+        }
+        attempt += 1
+        linux.Pause(1000)
+    }
+    panic("the bus never came")
+}
+
+fn main(arguments [String]) i32 {
+    var given = texts.NewList()
+    for value in arguments {
+        given.Append(text.Copy(value))
+    }
+    var set = options()
+    const outcome = set.Parse(given)
+    if outcome.Help {
+        // Nothing can be done about a standard error that is closed.
+        discard io.WriteStderrText(set.Usage())
+        return 0
+    }
+    if outcome.Failure != "" {
+        // Nothing can be done about a standard error that is closed.
+        discard io.WriteStderrText(outcome.Failure + "\n" + set.Usage())
+        return 2
+    }
+    if running(jobVariable()) return runJob(set)
+    const hasTPM = probeTPM(set)
+    var bus = connect()
+    if !bus.HoldTermination() return fatal("cannot hold the termination signals")
+    var daemon = newDaemon($bus, serviceFrom(set, hasTPM), hasTPM, argumentVector(given))
+    daemon.export()
+    var names = texts.NewList()
+    names.Append(key.BusName())
+    match daemon.bus.Own(names) {
+        Ok: {}
+        Err(reason): {
+            return fatal("cannot own " + key.BusName() + ": " + reason)
+        }
+    }
+    note("serving " + key.BusName())
+    daemon.follow()
+    daemon.serve()
+    0
+}

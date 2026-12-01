@@ -1,0 +1,355 @@
+package sinty.keyd
+
+import busservice
+import dbus
+import linux
+import sinty.key
+import std.collections
+import std.text
+
+fn keyInterface() String {
+    "dev.sinty.Key1"
+}
+
+fn propertiesInterface() String {
+    "org.freedesktop.DBus.Properties"
+}
+
+fn introspectableInterface() String {
+    "org.freedesktop.DBus.Introspectable"
+}
+
+// Tokens of the descriptors the loop waits on besides the bus.
+fn childToken() u64 {
+    16
+}
+
+fn devicesToken() u64 {
+    17
+}
+
+fn mountsToken() u64 {
+    18
+}
+
+// Jobs read their output under this kind, with the descriptor below it.
+fn jobKind() u64 {
+    1
+}
+
+// How long a burst of drive events settles before the drives are looked
+// at.
+fn scanDelay() u64 {
+    700000
+}
+
+// The Sinty Key daemon: the bus, the service, and the calls and jobs it
+// is working on.
+struct Daemon {
+    bus own busservice.Bus
+    core own key.Service
+    keys key.HIDKeys
+    hasTPM bool
+    // Holds the argument vector the jobs start with.
+    arguments String
+    // Holds BadgeAllowed as it was last told; the other properties
+    // follow the service, which tells each of their changes.
+    badgeAllowed bool
+    // Tell which locks are held by a running job.
+    keyBusy bool
+    syncBusy bool
+    moveBusy bool
+    waiting own collections.Queue<own dbus.Message>
+    jobs own collections.Queue<own job>
+    confirming own collections.Queue<own confirmation>
+    rescuing own collections.Queue<own dbus.Message>
+    childSignals i32
+    // Holds the watch on drive events, when there is one.
+    devices own collections.Queue<linux.DeviceWatch>
+    mounts i32
+    // Holds when the drives are looked at next, in monotonic
+    // microseconds, or 0, and whether events came after that was set.
+    scanAt u64
+    scanAgain bool
+}
+
+fn textShape(value String) busservice.Shape {
+    var shape = busservice.NewShape("s")
+    shape.Text(value)
+    shape
+}
+
+fn flagShape(value bool) busservice.Shape {
+    var shape = busservice.NewShape("b")
+    shape.Flag(value)
+    shape
+}
+
+fn emptyShape(signature String) busservice.Shape {
+    var shape = busservice.NewShape(signature)
+    shape.Count(0)
+    shape
+}
+
+fn newDaemon(
+    $bus own busservice.Bus,
+    $core own key.Service,
+    hasTPM bool,
+    arguments String
+) own Daemon {
+    const allowed = core.BadgeAllowed()
+    own Daemon {
+        bus = bus
+        core = core
+        keys = key.NewHIDKeys("/")
+        hasTPM = hasTPM
+        arguments = text.Copy(arguments)
+        badgeAllowed = allowed
+        keyBusy = false
+        syncBusy = false
+        moveBusy = false
+        waiting = collections.NewQueue<own dbus.Message>()
+        jobs = collections.NewQueue<own job>()
+        confirming = collections.NewQueue<own confirmation>()
+        rescuing = collections.NewQueue<own dbus.Message>()
+        childSignals = -1
+        devices = collections.NewQueue<linux.DeviceWatch>()
+        mounts = -1
+        scanAt = 0
+        scanAgain = false
+    }
+}
+
+methods Daemon {
+    // Starts telling the bus about changes, once the object is exported.
+    fn export(&self) void {
+        self.core.Exported()
+        const watched = linux.WatchSignals("17") else error {
+            return
+        }
+        self.childSignals = watched
+        // Without the watch, a rescue that ends is noticed at the next
+        // call instead.
+        discard self.bus.Watch(watched, childToken())
+    }
+
+    fn exports(self) busservice.Exports {
+        var table = busservice.NoExports()
+        table.Add(key.ObjectPath(), keyInterface(), methodTable())
+        table.Add(key.ObjectPath(), propertiesInterface(), "Get:ss GetAll:s Set:ssv")
+        table.Add(key.ObjectPath(), introspectableInterface(), "Introspect:")
+        table
+    }
+
+    fn propertyValues(self) busservice.Values {
+        var values = busservice.NoValues()
+        var unlocked = busservice.NewShape("as")
+        const roots = self.core.Unlocked()
+        unlocked.Count(roots.Len())
+        var index = 0
+        while index < roots.Len() {
+            unlocked.Text(roots.At(index))
+            index += 1
+        }
+        values.Shaped("Unlocked", unlocked)
+        values.Shaped("Present", self.core.Present().Shape())
+        values.Text("Badge", self.core.BadgeKey())
+        values.Flag("BadgeAllowed", self.badgeAllowed)
+        values
+    }
+
+    // Sends what the service noted: property changes, one property each,
+    // and signals.
+    fn tell(&self) void {
+        var more = true
+        while more {
+            match self.core.NextNote() {
+                None: {
+                    more = false
+                }
+                Some(found): self.tellOne(found)
+            }
+        }
+    }
+
+    fn tellOne(&self, found key.Note) void {
+        if !found.Property {
+            self.announce(found.Name, found.Value)
+            return
+        }
+        if found.Name == "BadgeAllowed" {
+            self.badgeAllowed = self.core.BadgeAllowed()
+        }
+        var changed = busservice.NoValues()
+        changed.Shaped(found.Name, found.Value)
+        const signal = busservice.ChangedSignal(key.ObjectPath(), keyInterface(), changed)
+        self.bus.Announce($signal)
+    }
+
+    fn announce(&self, name String, value busservice.Shape) void {
+        const signal = busservice.ShapedSignal(key.ObjectPath(), keyInterface(), name, value)
+        self.bus.Announce($signal)
+    }
+
+    // Starts following drives and mounts that come and go.
+    fn follow(&self) void {
+        match linux.WatchDevices("block") {
+            Ok(watch): {
+                // Without the watch, drives are looked at when mounts
+                // change.
+                discard self.bus.Watch(watch.Descriptor, devicesToken())
+                self.devices.Enqueue($watch)
+            }
+            Err(error): {
+                note("drive arrival not followed: " + linux.ErrorText(linux.ErrorNumber(error)))
+            }
+        }
+        self.core.Scan()
+        self.tell()
+        match linux.OpenToRead(self.core.MountInfo()) {
+            Ok(descriptor): {
+                self.mounts = descriptor
+                if !self.bus.WatchUrgent(descriptor, mountsToken()) {
+                    note("drive removal not followed: cannot watch the mount table")
+                }
+            }
+            Err(error): {
+                note(
+                    "drive removal not followed: open " + self.core.MountInfo() + ": " +
+                    linux.ErrorText(linux.ErrorNumber(error))
+                )
+            }
+        }
+    }
+
+    fn deadline(self) i64 {
+        var wait = self.core.Deadline()
+        if self.scanAt == 0 return wait
+        const now = linux.MonotonicMicroseconds()
+        var left i64 = 0
+        if self.scanAt > now {
+            const micros = i64.From(self.scanAt - now) else {
+                return wait
+            }
+            left = (micros + 999) / 1000
+        }
+        if wait < 0 || left < wait {
+            wait = left
+        }
+        wait
+    }
+
+    // Answers calls and follows drives until asked to end.
+    fn serve(&self) void {
+        while true {
+            const wake = self.bus.Idle(self.deadline())
+            if wake.Ended return
+            if wake.Arrived {
+                match self.bus.Next() {
+                    Ok(message): self.message(message)
+                    Err(error): {
+                        note("bus: " + busservice.Describe(error))
+                        return
+                    }
+                }
+            }
+            if wake.Token != 0 {
+                self.woken(wake.Token)
+            }
+            self.due()
+            self.tell()
+        }
+    }
+
+    fn message(&self, message dbus.Message) void {
+        if message.IsCall() {
+            self.route(message)
+            return
+        }
+        if message.IsReturn() || message.IsFailure() {
+            self.confirmed(message)
+        }
+    }
+
+    fn woken(&self, token u64) void {
+        if token == childToken() {
+            self.childrenEnded()
+            return
+        }
+        if token == devicesToken() {
+            self.devicesChanged()
+            return
+        }
+        if token == mountsToken() {
+            self.core.Prune()
+            self.core.Scan()
+            return
+        }
+        if token / 65536 == jobKind() {
+            const descriptor = i32.From(token % 65536) else {
+                return
+            }
+            self.jobReadable(descriptor)
+        }
+    }
+
+    fn childrenEnded(&self) void {
+        var draining = true
+        while draining {
+            match linux.NextSignal(self.childSignals) {
+                Ok(arrived): {
+                    draining = arrived.Number != 0
+                }
+                Err(error): {
+                    draining = false
+                }
+            }
+        }
+        self.pollRescue()
+    }
+
+    fn devicesChanged(&self) void {
+        const taken = self.devices.Dequeue()
+        var watch = match taken {
+            None: {
+                return
+            }
+            Some(found): found
+        }
+        var draining = true
+        while draining {
+            const event = watch.Next()
+            draining = event.Found
+            if event.Broken {
+                self.bus.Forget(watch.Descriptor)
+                watch.Close()
+                draining = false
+            }
+        }
+        if watch.Descriptor >= 0 {
+            self.devices.Enqueue($watch)
+        }
+        if self.scanAt != 0 {
+            self.scanAgain = true
+            return
+        }
+        self.scanAt = linux.MonotonicMicroseconds() + scanDelay()
+    }
+
+    // Does what is due: a scan after drive events, the end of a badge
+    // session whose Key stayed away, a rescue that is starting.
+    fn due(&self) void {
+        if self.scanAt != 0 && linux.MonotonicMicroseconds() >= self.scanAt {
+            self.scanAt = 0
+            if self.scanAgain {
+                self.scanAgain = false
+                self.scanAt = linux.MonotonicMicroseconds() + scanDelay()
+            }
+            self.core.Scan()
+        }
+        self.core.Due()
+        if self.core.RescueStarting() {
+            self.pollRescue()
+        }
+    }
+}

@@ -74,7 +74,9 @@ on and the root on a verity device.
 ```sh
 make
 make test
+make check
 make install DESTDIR=...
 ```
 
-Requires Go >= 1.25 and Linux.
+Written in [Foundation](https://lang.foundation). Requires the Foundation SDK
+and Linux.

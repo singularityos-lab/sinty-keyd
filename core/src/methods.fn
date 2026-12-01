@@ -1,0 +1,96 @@
+package sinty.key
+
+methods Service {
+    // Makes an empty Key file system on a drive, for the caller, and
+    // returns where it is mounted.
+    fn Prepare(&self, &health Health, caller i64, device String) Result<String, Failure> {
+        const target = self.EraseTarget(caller, device) else problem {
+            return .Err(problem)
+        }
+        self.PrepareDrive(&health, target)
+    }
+
+    // Turns a drive into a startup Key of this computer.
+    fn MakeBootable(
+        &self,
+        &progress DriveProgress,
+        &health Health,
+        caller i64,
+        device String
+    ) Result<void, Failure> {
+        const target = self.EraseTarget(caller, device) else problem {
+            return .Err(problem)
+        }
+        self.MakeBootableDrive(&progress, &health, target.Device)
+    }
+
+    // Turns a drive into a startup Key for an architecture; none, or
+    // this computer's, makes it for this computer.
+    fn MakeBootableFor(
+        &self,
+        &progress DriveProgress,
+        &health Health,
+        caller i64,
+        device String,
+        architecture String
+    ) Result<void, Failure> {
+        if architecture == "" || architecture == LocalArchitecture() {
+            return self.MakeBootable(&progress, &health, caller, device)
+        }
+        if !KnownArchitecture(architecture) return .Err(UnknownArchitecture(architecture))
+        const target = self.EraseTarget(caller, device) else problem {
+            return .Err(problem)
+        }
+        self.MakeBootableDriveFor(&progress, &health, target.Device, architecture)
+    }
+
+    // Brings a startup Key up to this computer's release, for any person.
+    fn UpdateStartupKey(
+        &self,
+        &progress DriveProgress,
+        caller i64,
+        device String
+    ) Result<void, Failure> {
+        match self.caller(caller) {
+            Ok(person): {}
+            Err(problem): {
+                return .Err(problem)
+            }
+        }
+        self.SyncStartup(&progress, device, SyncKey())
+    }
+
+    // Brings this computer up to a startup Key's release, for an
+    // administrator.
+    fn UpdateFromStartupKey(
+        &self,
+        &progress DriveProgress,
+        caller i64,
+        device String
+    ) Result<void, Failure> {
+        if !self.admin(caller) {
+            const refused = "only an administrator can update this computer"
+            return .Err(failure("NotAllowed", refused))
+        }
+        self.SyncStartup(&progress, device, SyncComputer())
+    }
+
+    // Moves a home between this computer and a Key: MoveHome of the Go
+    // original.
+    fn MoveHome(
+        self,
+        $progress own DriveProgress,
+        caller i64,
+        root String,
+        name String,
+        direction String
+    ) Result<void, Failure> {
+        const person = self.MoveUser(caller, name) else problem {
+            return .Err(problem)
+        }
+        const plan = self.MovePlanFor(person, root, direction) else problem {
+            return .Err(problem)
+        }
+        RunMove(plan, $progress)
+    }
+}

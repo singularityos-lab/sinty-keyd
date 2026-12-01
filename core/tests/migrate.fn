@@ -126,7 +126,7 @@ fn unsignedOf(value i64) u64 {
 
 test "a home is copied whole and checked" {
     const src = homeTree("move-copy")
-    const dst = emptyPlace("testdata/run-move-copy/dst")
+    const dst = emptyPlace(scratch("run-move-copy/dst"))
     var steps = Recorder { Last = 0 Total = 0 }
     expect(moved(MoveCopy(src, dst, "to-key", me(), &steps)) == "")
     expect(steps.Last == steps.Total && steps.Total == 5 + 10 + 3145728)
@@ -147,7 +147,7 @@ test "a home is copied whole and checked" {
 
 test "a broken copy resumes and leaves no parts" {
     const src = homeTree("move-resume")
-    const dst = emptyPlace("testdata/run-move-resume/dst")
+    const dst = emptyPlace(scratch("run-move-resume/dst"))
     MakeAll(dst + "/Documents/deep", 448) else reason {
         panic(reason)
     }
@@ -180,7 +180,7 @@ test "a broken copy resumes and leaves no parts" {
 
 test "a damaged copy is found and the source is kept" {
     const src = homeTree("move-damage")
-    const dst = emptyPlace("testdata/run-move-damage/dst")
+    const dst = emptyPlace(scratch("run-move-damage/dst"))
     var quiet = Silent()
     expect(moved(MoveCopy(src, dst, "from-key", me(), &quiet)) == "")
     const path = dst + "/Documents/big.bin"
@@ -214,7 +214,7 @@ test "a damaged copy is found and the source is kept" {
 
 test "the source goes only after a fresh check" {
     const src = homeTree("move-remove")
-    const dst = emptyPlace("testdata/run-move-remove/dst")
+    const dst = emptyPlace(scratch("run-move-remove/dst"))
     var quiet = Silent()
     expect(moved(MoveCopy(src, dst, "to-key", me(), &quiet)) == "")
     expect(moved(MoveVerify(src, dst, "to-key", &quiet)) == "")

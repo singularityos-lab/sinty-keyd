@@ -1,23 +1,26 @@
 BIN := sinty-keyd
 PREFIX ?= /usr
+FOUNDATION ?= foundation
+FOUNDATIONC ?= foundationc
+SCRATCH ?= $(CURDIR)/.test
 
-.PHONY: all build static test vet install clean
+.PHONY: all build test check install clean
 
 all: build
 
 build:
-	go build -o $(BIN) ./cmd/sinty-keyd
-
-static:
-	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/sinty-keyd
+	$(FOUNDATION) build . -o $(BIN)
 
 test:
-	go test ./...
+	rm -rf $(SCRATCH) && mkdir -p $(SCRATCH)
+	cd core && TMPDIR=$(SCRATCH) $(FOUNDATION) test .
+	rm -rf $(SCRATCH)
 
-vet:
-	go vet ./...
+check:
+	$(FOUNDATIONC) format --check . && $(FOUNDATIONC) lint .
+	cd core && $(FOUNDATIONC) format --check . && $(FOUNDATIONC) lint .
 
-install: static
+install: build
 	install -Dm755 $(BIN) $(DESTDIR)$(PREFIX)/libexec/$(BIN)
 	install -Dm644 packaging/sinty-keyd.service $(DESTDIR)$(PREFIX)/lib/systemd/system/sinty-keyd.service
 	install -Dm644 packaging/sinty-keyd.conf $(DESTDIR)$(PREFIX)/share/dbus-1/system.d/sinty-keyd.conf
@@ -25,4 +28,4 @@ install: static
 	install -Dm644 packaging/dev.sinty.key.policy $(DESTDIR)$(PREFIX)/share/polkit-1/actions/dev.sinty.key.policy
 
 clean:
-	rm -f $(BIN)
+	rm -rf $(BIN) $(SCRATCH)

@@ -154,16 +154,14 @@ methods Service {
         match mounted {
             Ok: {}
             Err(problem): {
-                // The place is removed whether or not that works, as the
-                // Go original's deferred os.Remove does.
+                // The place is removed whether or not that works.
                 discard linux.RemovePath(directory)
                 if problem.Missing() return .Err(.Missing)
                 return .Err(.Other(text.Copy(problem.Text)))
             }
         }
         const opened = OpenKey(directory)
-        // The Go original drops a failure to unmount and to remove the
-        // place.
+        // A failure to unmount and to remove the place is dropped.
         discard self.mounter.Unmount(directory)
         discard linux.RemovePath(directory)
         match opened {
@@ -202,7 +200,7 @@ methods Service {
             if !text.StartsWith(root, peeks) continue
             match self.mounter.Unmount(root) {
                 Ok: {
-                    // The Go original drops a failure to remove it.
+                    // A failure to remove it is dropped.
                     discard linux.RemovePath(root)
                     mounted.forget(text.Copy(mounted.numbers.At(index)))
                 }
@@ -346,7 +344,7 @@ methods Service {
         }
         const group = atoiOrZero(person.Gid)
         const user = atoiOrZero(person.Uid)
-        // The Go original drops a failure to hand the directory over.
+        // A failure to hand the directory over is dropped.
         discard linux.ChangeOwner(base, 0, group)
         const root = join(base, label)
         MakeAll(root, 448) else reason {
@@ -357,12 +355,12 @@ methods Service {
         match self.mounter.Mount(device, root, options, false) {
             Ok: {}
             Err(problem): {
-                // The Go original drops a failure to remove the place.
+                // A failure to remove the place is dropped.
                 discard linux.RemovePath(root)
                 return .Err(failed(problem.Text))
             }
         }
-        // The Go original drops a failure to hand the Key over.
+        // A failure to hand the Key over is dropped.
         discard linux.ChangeOwner(root, user, group)
         .Ok(root)
     }

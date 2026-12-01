@@ -1,0 +1,323 @@
+package sinty.keyd
+
+import busservice
+import dbus
+import linux
+import sinty.key
+import std.bytes
+import std.format
+import std.text
+import texts
+
+// A call that runs in a process of its own: the same program started as
+// a job, which works on a copy of the open Keys and prints its progress,
+// its signals, the copy it leaves and its answer, one line each.
+struct job {
+    process i32
+    output i32
+    lane String
+    call own dbus.Message
+    // Holds what was read after the last full line.
+    pending String
+    state String
+    hasState bool
+    answer texts.List
+    answered bool
+    problem key.Failure
+    failed bool
+}
+
+// Says how many texts the method returns.
+fn returnsTexts(method String) i32 {
+    if listed("Attach Badge Open", method) return 2
+    if listed("AddSecurityKey Create Prepare Restore Unlock", method) return 1
+    0
+}
+
+fn requestFor(call dbus.Message, caller i64, hasTPM bool, state String) String {
+    var request = "call " + key.HexField(call.Member)
+    const given = argumentTexts(call)
+    var index = 0
+    while index < given.Len() {
+        request += " " + key.HexField(given.At(index))
+        index += 1
+    }
+    var tpm = "0"
+    if hasTPM {
+        tpm = "1"
+    }
+    request + "\ncaller " + format.I64(caller) + "\ntpm " + tpm + "\n" + state
+}
+
+fn writeAll(descriptor i32, data String) bool {
+    var rest = bytes.FromText(data)
+    var more = true
+    while more {
+        const size = rest.Len() else {
+            return false
+        }
+        if size == 0 return true
+        const written = linux.WriteSome(descriptor, rest) else {
+            return false
+        }
+        const left = rest.Slice(written, size) else {
+            return false
+        }
+        rest = left
+    }
+    true
+}
+
+methods Daemon {
+    fn startJob(&self, call dbus.Message, caller i64) void {
+        var descriptor = 0 - 1
+        if text.Contains(call.Signature, "h") {
+            descriptor = self.bus.TakeDescriptor(call)
+            if descriptor < 0 {
+                self.bus.Answer(call, busservice.InvalidArguments(call))
+                return
+            }
+        }
+        const request = requestFor(call, caller, self.hasTPM, self.core.SaveState())
+        const started = self.launch(request, descriptor)
+        if descriptor >= 0 {
+            linux.CloseDescriptor(descriptor)
+        }
+        const ends = match started {
+            Ok(found): found
+            Err(reason): {
+                self.bus.Answer(call, busservice.Failed(call, reason))
+                return
+            }
+        }
+        const kept = match call.Copy() {
+            Some(found): found
+            None: {
+                self.bus.Answer(call, busservice.Failed(call, "out of memory"))
+                return
+            }
+        }
+        const lane = laneOf(call.Member)
+        self.setLane(lane, true)
+        if lane == "sync" {
+            self.core.SetSyncing(true)
+        }
+        // Unwatched, the job is still collected when the daemon looks
+        // at it next.
+        const low = u64.From(ends.output) else {
+            return
+        }
+        discard self.bus.Watch(ends.output, jobKind() * 65536 + low)
+        self.jobs.Enqueue(own job {
+            process = ends.process
+            output = ends.output
+            lane = lane
+            call = kept
+            pending = ""
+            state = ""
+            hasState = false
+            answer = texts.NewList()
+            answered = false
+            problem = key.Failure { Name = "" Text = "" }
+            failed = false
+        })
+    }
+
+    // Starts this program as a job, hands it the request and returns the
+    // process and the descriptor its output is read from.
+    fn launch(self, request String, descriptor i32) Result<started, String> {
+        const input = linux.Pipe() else error {
+            return .Err("pipe: " + linux.ErrorText(linux.ErrorNumber(error)))
+        }
+        const output = linux.Pipe() else error {
+            linux.CloseDescriptor(input.Reader)
+            linux.CloseDescriptor(input.Writer)
+            return .Err("pipe: " + linux.ErrorText(linux.ErrorNumber(error)))
+        }
+        var program = linux.NewProgram("/proc/self/exe", self.arguments)
+        program.Environment = linux.Environment() + jobVariable() + "=1\0"
+        program.Input = input.Reader
+        program.Output = output.Writer
+        program.Error = 2
+        if descriptor >= 0 {
+            program.Passed = format.I32(descriptor)
+            program.PassedNames = "backup"
+        }
+        const process = linux.Start(program)
+        linux.CloseDescriptor(input.Reader)
+        linux.CloseDescriptor(output.Writer)
+        const id = match process {
+            Ok(found): found
+            Err(error): {
+                linux.CloseDescriptor(input.Writer)
+                linux.CloseDescriptor(output.Reader)
+                const reason = linux.ErrorText(linux.ErrorNumber(error))
+                return .Err("fork/exec /proc/self/exe: " + reason)
+            }
+        }
+        const sent = writeAll(input.Writer, request)
+        linux.CloseDescriptor(input.Writer)
+        if !sent {
+            // The job reads an incomplete request and fails on it.
+            discard linux.Signal(id, 9)
+        }
+        // A blocking read only slows the loop down; the job is read
+        // whole either way.
+        discard linux.DoNotWait(output.Reader)
+        .Ok(started { process = id output = output.Reader })
+    }
+
+    // Reads what a job printed and finishes it once it is done.
+    fn jobReadable(&self, descriptor i32) void {
+        var count = self.jobs.Len()
+        while count > 0 {
+            count -= 1
+            const next = self.jobs.Dequeue()
+            var running = match next {
+                None: {
+                    return
+                }
+                Some(found): found
+            }
+            if running.output != descriptor {
+                self.jobs.Enqueue($running)
+                continue
+            }
+            if self.readJob(&running) {
+                self.jobs.Enqueue($running)
+                return
+            }
+            self.finishJob($running)
+            return
+        }
+    }
+
+    // Takes the lines a job printed; reports whether it goes on.
+    fn readJob(&self, &running job) bool {
+        while true {
+            const read = linux.ReadSome(running.output, 65536)
+            const data = match read {
+                Ok(found): found
+                Err(error): {
+                    if linux.NothingYet(error) return true
+                    return false
+                }
+            }
+            const size = data.Len() else {
+                return false
+            }
+            if size == 0 return false
+            running.pending += texts.Lossy(data)
+            var lines = texts.Split(running.pending, 10)
+            running.pending = text.Copy(lines.At(lines.Len() - 1))
+            var index = 0
+            while index + 1 < lines.Len() {
+                self.jobLine(&running, lines.At(index))
+                index += 1
+            }
+        }
+        true
+    }
+
+    fn jobLine(&self, &running job, line String) void {
+        const fields = texts.Fields(line)
+        if fields.Len() == 0 return
+        const kind = fields.At(0)
+        if kind == "progress" && fields.Len() == 3 {
+            var shape = busservice.NewShape("su")
+            shape.Text(key.TextField(fields.At(1)))
+            shape.Number(numberOf(fields.At(2)))
+            self.announce("Progress", shape)
+            return
+        }
+        if kind == "signal" && fields.Len() == 2 {
+            self.announce(key.TextField(fields.At(1)), busservice.NewShape(""))
+            return
+        }
+        if kind == "state" {
+            running.hasState = true
+            if fields.Len() == 2 {
+                running.state = key.TextField(fields.At(1))
+            }
+            return
+        }
+        if kind == "reply" {
+            running.answered = true
+            var index = 1
+            while index < fields.Len() {
+                running.answer.Append(key.TextField(fields.At(index)))
+                index += 1
+            }
+            return
+        }
+        if kind == "fail" && fields.Len() == 3 {
+            running.failed = true
+            running.problem = key.Failure {
+                Name = key.TextField(fields.At(1))
+                Text = key.TextField(fields.At(2))
+            }
+        }
+    }
+
+    fn finishJob(&self, $running own job) void {
+        self.bus.Forget(running.output)
+        linux.CloseDescriptor(running.output)
+        var how = "exit status 0"
+        match linux.WaitFor(running.process) {
+            Ok(ended): {
+                how = ended.Text()
+            }
+            Err(error): {}
+        }
+        const method = text.Copy(running.call.Member)
+        if running.lane == "key" && running.hasState {
+            self.core.AdoptState(running.state)
+            self.core.Prune()
+        }
+        if running.lane == "sync" {
+            self.core.SetSyncing(false)
+        }
+        if scansAfter(method) {
+            self.core.Scan()
+        }
+        self.tell()
+        const answer = jobAnswer(running, method, how)
+        self.bus.Answer(running.call, $answer)
+        self.setLane(running.lane, false)
+        self.release()
+    }
+}
+
+fn jobAnswer(running job, method String, how String) own dbus.Message {
+    if running.failed return failureReply(running.call, running.problem)
+    const complete = running.answered && running.answer.Len() == returnsTexts(method)
+    if !complete {
+        return busservice.Failed(running.call, "the job ended without an answer: " + how)
+    }
+    if running.answer.Len() == 0 return emptyReply(running.call)
+    textsReply(running.call, running.answer)
+}
+
+// A job that started: its process and where its output is read.
+struct started {
+    process i32
+    output i32
+}
+
+fn numberOf(value String) i64 {
+    var out i64 = 0
+    const size = text.ByteLen(value)
+    var index u64 = 0
+    while index < size {
+        const code = text.ByteAt(value, index) else {
+            return out
+        }
+        if code < 48 || code > 57 return out
+        const digit = i64.From(code - 48) else {
+            return out
+        }
+        out = out * 10 + digit
+        index += 1
+    }
+    out
+}

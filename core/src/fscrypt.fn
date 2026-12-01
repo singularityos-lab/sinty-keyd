@@ -13,7 +13,7 @@ fn opensForReading(directory String) Result<void, String> {
 }
 
 // Adds a 64-byte fscrypt key to the file system of a directory and
-// returns its identifier in hexadecimal, failing as the Go original does.
+// returns its identifier in hexadecimal.
 fn AddFscryptKey(directory String, raw bytes.Bytes) Result<String, String> {
     if byteCount(raw) != 64 return .Err("fscrypt keys are 64 bytes")
     opensForReading(directory) else reason {

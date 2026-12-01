@@ -101,8 +101,7 @@ methods Service {
         health.Report(device, check, ok, detail)
     }
 
-    // Names the block device that holds the file behind a descriptor, as
-    // the Go original's deviceOf.
+    // Names the block device that holds the file behind a descriptor.
     fn deviceOf(self, descriptor i32) String {
         const number = linux.DescriptorDevice(descriptor) else {
             return ""

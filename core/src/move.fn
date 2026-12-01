@@ -196,7 +196,7 @@ fn RunMove(plan MovePlan, $progress own DriveProgress) Result<void, Failure> {
         Ok(size): {
             have = size
         }
-        // The Go original counts a destination it cannot read as empty.
+        // A destination that cannot be read counts as empty.
         Err(error): {}
     }
     const free = linux.FreeSpace(plan.Destination) else error {
