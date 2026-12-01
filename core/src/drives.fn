@@ -3,11 +3,11 @@ package sinty.key
 import busservice
 import gofiles
 import linux
-import texts
-import users
 import std.format
 import std.fs
 import std.text
+import texts
+import users
 
 // Names the file system label of a drive made into a Key.
 fn KeyLabel() String {

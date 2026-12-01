@@ -2,11 +2,11 @@ package sinty.key
 
 import gofiles
 import linux
-import texts
 import std.bytes
 import std.format
 import std.fs
 import std.text
+import texts
 
 // Reads the lines of a state file, or none.
 fn stateLines(path String) texts.List {

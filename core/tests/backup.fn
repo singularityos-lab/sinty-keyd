@@ -3,9 +3,9 @@ package sinty.key
 import gofiles
 import linux
 import recoverycode
-import texts
 import std.bytes
 import std.text
+import texts
 
 fn bigContent() String {
     var out = ""

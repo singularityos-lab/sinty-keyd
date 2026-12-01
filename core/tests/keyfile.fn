@@ -4,9 +4,9 @@ import gofiles
 import linux
 import recoverycode
 import sintytpm
-import texts
 import std.bytes
 import std.format
+import texts
 
 fn master() own bytes.Bytes {
     const made = texts.FromHex(

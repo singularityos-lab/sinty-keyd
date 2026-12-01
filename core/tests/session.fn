@@ -2,8 +2,8 @@ package sinty.key
 
 import gofiles
 import linux
-import texts
 import std.text
+import texts
 
 fn badgeSystem(name String) drives {
     const place = drivesFor("badge-" + name)

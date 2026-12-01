@@ -4,9 +4,9 @@ import crypto
 import linux
 import sinty.identity
 import sintytpm
-import texts
 import std.bytes
 import std.text
+import texts
 
 fn identityService(place setting, hardware bool) own Service {
     var config = DefaultConfig()

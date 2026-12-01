@@ -3,10 +3,10 @@ package sinty.key
 import crypto
 import gofiles
 import linux
-import texts
 import std.bytes
 import std.format
 import std.text
+import texts
 
 // Names the account a visitor with a badge Key logs in as.
 fn BadgeUser() String {

@@ -2,10 +2,9 @@ package sinty.key
 
 import gofiles
 import linux
-import texts
-import users
 import std.format
 import std.text
+import users
 
 // Keeps every percentage it hears in a file, one per line.
 struct filedProgress implements DriveProgress {

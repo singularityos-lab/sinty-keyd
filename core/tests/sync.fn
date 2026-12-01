@@ -1,11 +1,10 @@
 package sinty.key
 
 import gofiles
-import linux
-import texts
 import std.bytes
 import std.format
 import std.text
+import texts
 
 fn writeWAL(rootfs String, version String) void {
     gofiles.MakeAll(rootfs, 493) else reason {

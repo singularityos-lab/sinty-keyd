@@ -3,9 +3,9 @@ package sinty.key
 import gofiles
 import gojson
 import linux
-import texts
 import std.bytes
 import std.text
+import texts
 
 // Names the journal a move keeps in the destination.
 fn MoveJournal() String {

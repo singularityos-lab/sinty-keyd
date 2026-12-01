@@ -2,10 +2,10 @@ package sinty.key
 
 import gofiles
 import linux
-import texts
-import users
 import std.format
 import std.text
+import texts
+import users
 
 fn rescueWait() u64 {
     300000000

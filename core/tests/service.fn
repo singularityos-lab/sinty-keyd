@@ -3,9 +3,9 @@ package sinty.key
 import gofiles
 import linux
 import sintytpm
-import texts
 import std.bytes
 import std.text
+import texts
 
 fn absolute(path String) String {
     const found = linux.ResolvePath(path) else {

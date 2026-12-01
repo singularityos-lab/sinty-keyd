@@ -5,11 +5,11 @@ import gofiles
 import gojson
 import linux
 import sintytpm
-import texts
 import std.bytes
 import std.format
 import std.io
 import std.text
+import texts
 
 // Names the kind of a trusted Sinty Key.
 fn KindKey() String {

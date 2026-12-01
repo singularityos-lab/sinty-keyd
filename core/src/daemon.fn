@@ -3,9 +3,9 @@ package sinty.key
 import busservice
 import linux
 import sintytpm
-import texts
 import std.collections
 import std.text
+import texts
 
 // What the service is set up with. Empty texts take the defaults.
 struct Config {

@@ -2,7 +2,6 @@ package sinty.key
 
 import linux
 import std.format
-import std.text
 
 methods Service {
     // Writes a backup of an open or openable Key to a descriptor the

@@ -1,10 +1,6 @@
 package sinty.key
 
-import crypto
-import linux
 import std.bytes
-import std.format
-import std.fs
 import std.text
 import texts
 

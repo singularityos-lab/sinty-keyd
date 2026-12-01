@@ -3,9 +3,9 @@ package sinty.key
 import busservice
 import gofiles
 import sintytpm
-import texts
 import std.bytes
 import std.text
+import texts
 
 fn directoryEmpty(directory String) bool {
     gofiles.SortedNames(directory).Len() == 0

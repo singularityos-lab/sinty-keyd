@@ -2,9 +2,9 @@ package sinty.key
 
 import gofiles
 import linux
-import texts
 import std.bytes
 import std.text
+import texts
 
 fn octalDigit(code u64) bool {
     code >= 48 && code <= 55

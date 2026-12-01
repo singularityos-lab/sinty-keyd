@@ -3,9 +3,9 @@ package sinty.key
 import gofiles
 import linux
 import sintytpm
-import texts
 import std.fs
 import std.text
+import texts
 
 // Names where a test keeps what it writes, out of the package so a
 // build of it never meets the files a test left behind.

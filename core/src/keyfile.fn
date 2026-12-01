@@ -4,11 +4,10 @@ import crypto
 import gofiles
 import gojson
 import linux
-import sintytpm
-import texts
 import std.bytes
 import std.format
 import std.text
+import texts
 
 // Holds the key file format with security keys.
 fn FormatStrong() i64 {

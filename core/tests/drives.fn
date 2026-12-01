@@ -2,9 +2,9 @@ package sinty.key
 
 import gofiles
 import linux
-import texts
 import std.format
 import std.text
+import texts
 
 struct heard implements DriveProgress {
     devices texts.List

@@ -3,10 +3,10 @@ package sinty.key
 import gofiles
 import gojson
 import linux
-import texts
 import std.bytes
 import std.fs
 import std.text
+import texts
 
 // Names the direction of a sync that finds nothing to do.
 fn SyncNone() String {

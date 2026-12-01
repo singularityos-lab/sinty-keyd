@@ -5,7 +5,6 @@ import dbus
 import flags
 import linux
 import sinty.key
-import std.bytes
 import std.format
 import std.io
 import std.text

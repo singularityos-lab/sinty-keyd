@@ -5,10 +5,10 @@ import gofiles
 import gojson
 import linux
 import recoverycode
-import tar
-import texts
 import std.bytes
 import std.text
+import tar
+import texts
 
 fn backupMagic() String {
     "SINTYKEYBACKUP1\n"

@@ -7,7 +7,6 @@ import sinty.identity
 import sintytpm
 import std.bytes
 import std.format
-import std.text
 
 // Names the polkit action a person confirms before a message that acts
 // for them is signed.

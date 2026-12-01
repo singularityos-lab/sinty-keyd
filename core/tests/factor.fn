@@ -1,9 +1,9 @@
 package sinty.key
 
 import sintytpm
-import texts
 import std.bytes
 import std.text
+import texts
 
 fn plug(&keys SoftKeys, names String) void {
     keys.Plug(texts.Fields(names))

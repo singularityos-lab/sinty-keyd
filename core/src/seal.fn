@@ -3,7 +3,6 @@ package sinty.key
 import crypto
 import recoverycode
 import std.bytes
-import std.text
 import texts
 
 // Tells why a key could not be unwrapped.

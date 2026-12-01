@@ -3,8 +3,8 @@ package sinty.key
 import gofiles
 import linux
 import sintytpm
-import texts
 import std.text
+import texts
 
 fn block(sys String, name String, parent String, number String, removable bool) void {
     var disk = sys + "/sys/devices/pci0000:00/usb1/" + parent

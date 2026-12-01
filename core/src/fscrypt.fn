@@ -2,8 +2,8 @@ package sinty.key
 
 import gofiles
 import linux
-import texts
 import std.bytes
+import texts
 
 fn opensForReading(directory String) Result<void, String> {
     const descriptor = linux.OpenToRead(directory) else error {
