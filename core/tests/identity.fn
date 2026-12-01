@@ -1,0 +1,109 @@
+package sinty.key
+
+import crypto
+import linux
+import sinty.identity
+import std.bytes
+import std.text
+import texts
+
+fn identityService(place setting, hardware bool) own Service {
+    var config = DefaultConfig()
+    var mounts = texts.NewList()
+    mounts.Append(place.media + "/")
+    config.Mounts = mounts
+    config.SysRoot = text.Copy(place.sys)
+    config.IdentityDir = place.state + "/identity"
+    NewService(
+        $config,
+        NewFakeTPM("pc-a"),
+        hardware,
+        NewFakeCrypt(place.state),
+        NewFakeMounter(place.state, ""),
+        NewFakeBadges(place.state)
+    )
+}
+
+fn uncompressed(point bytes.Bytes) own bytes.Bytes {
+    const made = bytes.NewBuilder(65) else {
+        panic("builder")
+    }
+    var builder = made
+    match builder.WriteByte(4) {
+        Ok: {}
+        Err(error): panic("write")
+    }
+    match builder.Write(point) {
+        Ok: {}
+        Err(error): panic("write")
+    }
+    const finished = builder.Finish() else {
+        panic("finish")
+    }
+    finished
+}
+
+fn signs(&daemon Service, point bytes.Bytes, message bytes.Bytes) bool {
+    const signature = daemon.IdentitySign(i64.From(linux.User()), message) else problem {
+        return false
+    }
+    crypto.VerifyP256(uncompressed(point), sha256Of(message), signature)
+}
+
+fn needs(message bytes.Bytes) String {
+    match IdentityNeedsConfirm(message) {
+        Ok(acts): {
+            if acts return "confirm"
+            "sign"
+        }
+        Err(problem): text.Copy(problem.Name)
+    }
+}
+
+fn identityRound(name String, hardware bool) void {
+    const place = settingFor("identity-" + name)
+    var daemon = identityService(place, hardware)
+    const me = i64.From(linux.User())
+    const first = daemon.IdentityKey(me) else problem {
+        panic(problem.Text)
+    }
+    const size = first.Point.Len() else {
+        panic("length")
+    }
+    expect(size == 64 && first.Hardware == hardware)
+    const again = daemon.IdentityKey(me) else problem {
+        panic(problem.Text)
+    }
+    expect(bytes.ConstantTimeEqual(first.Point, again.Point))
+    const poll = identity.PollMessage("https://id.example", "device", 1)
+    expect(needs(poll) == "sign" && signs(&daemon, first.Point, poll))
+    const deny = identity.ApproveMessage("https://id.example", "a", "n", "it", "42", false)
+    expect(needs(deny) == "sign" && signs(&daemon, first.Point, deny))
+    const allow = identity.ApproveMessage("https://id.example", "a", "n", "it", "42", true)
+    expect(needs(allow) == "confirm" && signs(&daemon, first.Point, allow))
+    expect(needs(bytes.FromText("anything at all")) == "NotAllowed")
+    const directory = daemon.identityDir(me)
+    const found = linux.Status(directory) else error {
+        panic("no key directory")
+    }
+    expect((found.Mode & 511) == 448)
+    var absent = "auth"
+    if hardware {
+        absent = "key"
+    }
+    expect(!pathExists(directory + "/" + absent))
+    expect(failureName(daemon.ForgetIdentityKey(me)) == "")
+    expect(!pathExists(directory))
+    match daemon.IdentitySign(me, poll) {
+        Ok(signature): expect(false)
+        Err(problem): expect(problem.Name == "NoIdentityKey")
+    }
+}
+
+test "the identity key lives in the TPM and signs sign-in messages" {
+    identityRound("tpm", true)
+}
+
+test "the identity key lives in a file without a TPM" {
+    identityRound("file", false)
+}

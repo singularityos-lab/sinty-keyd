@@ -6,7 +6,8 @@ package crypto 0.1.0 sha256:8d57056fe53b7cafe19d0f8f19dc126a37f576889b7eecbe81fb
 package dbus 0.1.4 sha256:c59768dbce11f6f46ffa0274d26b6bbf73e5770f62c09678ac0f9d2e5eebc447 registry foundation
 package fido2 0.1.0 sha256:20604b090530400f454c25337e9b72ccc2afd19882e036b103e1b31cdc48d95a registry foundation
 package gojson 0.1.0 sha256:cb7c8f5094976b932aa35a3ab81e48391c149270b9352836d8fead03a870dd22 registry foundation
-package linux 0.1.32 sha256:8bc9260cd9cc23f56f83c7b826a838e998092b2275782a0e47743bf8c35fe470 registry foundation
+package linux 0.1.33 sha256:dd77dc8a2d09cb0dc560af23af8f37504d504debb740a0b3b001022aae6c24f6 registry foundation
+package sinty.identity 0.1.0 sha256:c9f399902c0e8ed85f169b30abeeec6aaaa7a5ea5fb8a3552fe47129440c2337 registry foundation
 package tar 0.1.0 sha256:c872ccf30ca9d97bfb3c3e2fddca6be032ced1812220767a8cc76edf8f419ff7 registry foundation
 package texts 0.1.8 sha256:6999aabe097519d24cf86eb1a0a2dbbea285043c8decd09d258afaed91a6e938 registry foundation
 package users 0.1.0 sha256:c49e201170e92bc241fa47b3794a78b3bee413973f971b485d143d3a47a9635c registry foundation
@@ -19,11 +20,13 @@ edge fido2 linux
 edge fido2 texts
 edge gojson texts
 edge linux texts
+edge sinty.identity texts
 edge sinty.key busservice
 edge sinty.key crypto
 edge sinty.key fido2
 edge sinty.key gojson
 edge sinty.key linux
+edge sinty.key sinty.identity
 edge sinty.key tar
 edge sinty.key texts
 edge sinty.key users

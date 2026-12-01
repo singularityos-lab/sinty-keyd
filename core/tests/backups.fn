@@ -1,0 +1,55 @@
+package sinty.key
+
+import linux
+import std.text
+
+test "a Key is backed up and restored onto a new drive" {
+    const place = settingFor("backup")
+    var keys = NewSoftKeys()
+    var daemon = serviceFor(place, "")
+    var health = NewNoHealth()
+    const code = textOf(daemon.Create(&keys, place.drive, "482915"))
+    MakeAll(place.drive + "/Data/Docs", 493) else reason {
+        panic(reason)
+    }
+    writeMode(place.drive + "/Data/Docs/plan.txt", bytesOf("the plan"), 384)
+    expect(failureName(daemon.Lock(place.drive)) == "")
+    const file = place.state + "/key.sintybackup"
+    const output = linux.OpenToReplace(file) else error {
+        panic("create")
+    }
+    expect(failureName(daemon.Backup(&keys, place.drive, "000000", output)) == "WrongPin")
+    expect(failureName(daemon.Backup(&keys, place.drive, "482915", output)) == "")
+    linux.CloseDescriptor(output)
+    const written = linux.Status(file) else error {
+        panic("stat")
+    }
+    expect(written.Size > 0)
+    const fresh = place.media + "/NEW"
+    MakeAll(fresh, 493) else reason {
+        panic(reason)
+    }
+    const wrongInput = linux.OpenToRead(file) else error {
+        panic("open")
+    }
+    const wrong = daemon.Restore(
+        &keys,
+        &health,
+        wrongInput,
+        "0000-0000-0000-0000-0000-000",
+        fresh,
+        "1111"
+    )
+    linux.CloseDescriptor(wrongInput)
+    expect(textFailure(wrong) == "WrongCode")
+    const input = linux.OpenToRead(file) else error {
+        panic("open")
+    }
+    const next = textOf(daemon.Restore(&keys, &health, input, code, fresh, "1111"))
+    linux.CloseDescriptor(input)
+    expect(next != "" && next != code)
+    expect(fileText(fresh + "/Data/Docs/plan.txt") == "the plan")
+    expect(failureName(daemon.Lock(fresh)) == "")
+    expect(textFailure(daemon.Unlock(&keys, fresh, "1111")) == "")
+    expect(text.ByteLen(next) == 29)
+}

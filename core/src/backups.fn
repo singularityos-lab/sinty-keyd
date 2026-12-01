@@ -1,0 +1,121 @@
+package sinty.key
+
+import linux
+import std.format
+import std.text
+
+methods Service {
+    // Writes a backup of an open or openable Key to a descriptor the
+    // caller passed: its PIN opens it first, as for Unlock, but a
+    // trusted computer is not marked as seen.
+    fn Backup(
+        &self,
+        &keys SecurityKeys,
+        root String,
+        pin String,
+        descriptor i32
+    ) Result<void, Failure> {
+        const real = self.place(root) else problem {
+            return .Err(problem)
+        }
+        const found = self.openKey(real) else problem {
+            return .Err(problem)
+        }
+        var key = found
+        const opened = key.Unlock(&self.tpm, &keys, pin) else error {
+            return .Err(KeyFailure(error))
+        }
+        if self.opened.find(real) < 0 {
+            self.unlock(real, opened.Master, opened.Mode) else problem {
+                return .Err(problem)
+            }
+        }
+        WriteBackup(
+            descriptor,
+            key.Header.ID,
+            key.Header.Recovery,
+            opened.Master,
+            join(real, DataDir())
+        ) else reason {
+            return .Err(failed(reason))
+        }
+        match linux.SyncDescriptor(descriptor) {
+            Ok: {}
+            Err(error): {
+                const code = linux.ErrorNumber(error)
+                if code != 22 {
+                    return .Err(failed("sync backup: " + linux.ErrorText(code)))
+                }
+            }
+        }
+        .Ok
+    }
+
+    // Makes a new Key on an empty drive from a backup read from a
+    // descriptor, opened with its recovery code, and returns the new
+    // recovery code.
+    fn Restore(
+        &self,
+        &keys SecurityKeys,
+        &health Health,
+        descriptor i32,
+        code String,
+        root String,
+        pin String
+    ) Result<String, Failure> {
+        const real = self.place(root) else problem {
+            return .Err(problem)
+        }
+        const opened = OpenBackup(descriptor, code) else error {
+            return .Err(BackupFailure(error))
+        }
+        var backup = opened
+        const fresh = self.Create(&keys, real, pin) else problem {
+            return .Err(problem)
+        }
+        const device = self.deviceOf(descriptor)
+        match ExtractBackup(&backup.Stream, join(real, DataDir())) {
+            Ok: {}
+            Err(error): {
+                const problem = BackupFailure(error)
+                logLine(real + ": restore: " + problem.Text)
+                if problem.Name == "Damaged" {
+                    self.reportCheck(&health, device, "key-backup", false, problem.Text)
+                }
+                return .Err(problem)
+            }
+        }
+        self.reportCheck(&health, device, "key-backup", true, "")
+        .Ok(fresh)
+    }
+
+    fn reportCheck(
+        self,
+        &health Health,
+        device String,
+        check String,
+        ok bool,
+        detail String
+    ) void {
+        if device == "" || !health.Available() return
+        health.Report(device, check, ok, detail)
+    }
+
+    // Names the block device that holds the file behind a descriptor, as
+    // the Go original's deviceOf.
+    fn deviceOf(self, descriptor i32) String {
+        const number = linux.DescriptorDevice(descriptor) else {
+            return ""
+        }
+        const major = (number / 256) % 4096
+        const minor = (number % 256) | ((number / 4096) & 1048320)
+        const block = join(
+            self.config.SysRoot,
+            "sys/dev/block/" + format.U64(major) + ":" + format.U64(minor)
+        )
+        const link = linux.EvalSymlinks(block) else {
+            return ""
+        }
+        "/dev/" + baseName(link)
+    }
+}

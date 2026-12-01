@@ -1,0 +1,264 @@
+package sinty.key
+
+import crypto
+import linux
+import sinty.identity
+import std.bytes
+import std.format
+import std.text
+
+// Names the polkit action a person confirms before a message that acts
+// for them is signed.
+fn IdentityAction() String {
+    "dev.sinty.key.identity-confirm"
+}
+
+fn noIdentity() Failure {
+    failure("NoIdentityKey", "no identity key")
+}
+
+// The public point of an identity key and where the key lives.
+struct IdentityPoint {
+    // Holds x then y, 32 bytes each.
+    Point own bytes.Bytes
+    // Tells that the key lives in the TPM.
+    Hardware bool
+}
+
+fn readFile(directory String, name String) Result<own bytes.Bytes, String> {
+    const path = join(directory, name)
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
+        return .Err(PathFailure("open", path, error))
+    }
+    .Ok(data)
+}
+
+fn readable(directory String, name String) bool {
+    match readFile(directory, name) {
+        Ok(data): true
+        Err(reason): false
+    }
+}
+
+// Removes a path and everything beneath it as Go's os.RemoveAll does: a
+// path that is not there is fine.
+fn removeAll(path String) Result<void, String> {
+    const root = linux.OpenRoot(directoryOf(path)) else error {
+        if linux.ErrorNumber(error) == 2 return .Ok
+        return .Err(PathFailure("open", directoryOf(path), error))
+    }
+    const removed = root.RemoveAll(baseName(path))
+    root.Close()
+    removed else error {
+        return .Err(PathFailure("unlinkat", path, error))
+    }
+    .Ok
+}
+
+fn startIdentity(directory String) Result<String, String> {
+    const temporary = directory + ".new"
+    // Nothing may be left from an earlier attempt.
+    discard removeAll(temporary)
+    MakeAll(temporary, 448) else reason {
+        return .Err(reason)
+    }
+    .Ok(temporary)
+}
+
+fn putIdentity(temporary String, name String, data bytes.Bytes) Result<void, String> {
+    WriteFileMode(join(temporary, name), data, 384) else reason {
+        // The half-made directory goes whether or not that works.
+        discard removeAll(temporary)
+        return .Err(reason)
+    }
+    .Ok
+}
+
+fn finishIdentity(temporary String, directory String) Result<void, String> {
+    linux.Rename(temporary, directory) else error {
+        return .Err(
+            "rename " + temporary + " " + directory + ": " +
+            linux.ErrorText(linux.ErrorNumber(error))
+        )
+    }
+    .Ok
+}
+
+fn zeroed(path String, data bytes.Bytes) void {
+    const size = data.Len() else {
+        return
+    }
+    // The Go original wipes on a best effort basis.
+    discard WriteFileMode(path, zeroBytes(size), 384)
+}
+
+methods Service {
+    fn identityDir(self, user i64) String {
+        join(self.config.IdentityDir, format.I64(user))
+    }
+
+    fn identityPoint(self, user i64) Result<IdentityPoint, Failure> {
+        const directory = self.identityDir(user)
+        match readFile(directory, "point") {
+            Ok(point): {
+                return .Ok(IdentityPoint { Point = point Hardware = true })
+            }
+            // A key made without the TPM has no point file.
+            Err(reason): {}
+        }
+        const der = readFile(directory, "key") else {
+            return .Err(noIdentity())
+        }
+        const key = crypto.ParseP256Key(der) else reason {
+            return .Err(failed(reason))
+        }
+        const point = key.Coordinates() else error {
+            return .Err(failed(crypto.Describe(error)))
+        }
+        .Ok(IdentityPoint { Point = point Hardware = false })
+    }
+
+    fn createIdentity(&self, user i64) Result<void, Failure> {
+        MakeAll(self.config.IdentityDir, 448) else reason {
+            return .Err(failed(reason))
+        }
+        const directory = self.identityDir(user)
+        if self.hasTPM return self.createHardwareIdentity(directory)
+        const key = crypto.NewP256Key() else error {
+            return .Err(failed(crypto.Describe(error)))
+        }
+        const der = crypto.MarshalP256Key(key) else error {
+            return .Err(failed(crypto.Describe(error)))
+        }
+        const temporary = startIdentity(directory) else reason {
+            return .Err(failed(reason))
+        }
+        putIdentity(temporary, "key", der) else reason {
+            return .Err(failed(reason))
+        }
+        finishIdentity(temporary, directory) else reason {
+            return .Err(failed(reason))
+        }
+        .Ok
+    }
+
+    fn createHardwareIdentity(&self, directory String) Result<void, Failure> {
+        const auth = bytes.Random(32) else {
+            return .Err(failed("reading random bytes failed"))
+        }
+        const made = self.tpm.NewSigningKey(auth) else error {
+            return .Err(failed(DescribeTPM(error)))
+        }
+        const temporary = startIdentity(directory) else reason {
+            return .Err(failed(reason))
+        }
+        putIdentity(temporary, "auth", auth) else reason {
+            return .Err(failed(reason))
+        }
+        putIdentity(temporary, "pub", made.Public) else reason {
+            return .Err(failed(reason))
+        }
+        putIdentity(temporary, "priv", made.Private) else reason {
+            return .Err(failed(reason))
+        }
+        putIdentity(temporary, "point", made.Point) else reason {
+            return .Err(failed(reason))
+        }
+        finishIdentity(temporary, directory) else reason {
+            return .Err(failed(reason))
+        }
+        .Ok
+    }
+
+    // Returns the caller's device identity key, made on first use.
+    fn IdentityKey(&self, caller i64) Result<IdentityPoint, Failure> {
+        if caller < 0 return .Err(failure("NotAllowed", "no bus"))
+        const directory = self.identityDir(caller)
+        if readable(directory, "point") || readable(directory, "key") {
+            return self.identityPoint(caller)
+        }
+        self.createIdentity(caller) else problem {
+            return .Err(problem)
+        }
+        match self.identityPoint(caller) {
+            Ok(found): .Ok(found)
+            Err(problem): .Err(failed(problem.Text))
+        }
+    }
+
+    // Signs a sinty-identity message with the caller's key; the bus layer
+    // asks the person to confirm first when `IdentityNeedsConfirm` says so.
+    fn IdentitySign(&self, caller i64, message bytes.Bytes) Result<own bytes.Bytes, Failure> {
+        if caller < 0 return .Err(failure("NotAllowed", "no bus"))
+        const digest = sha256Of(message)
+        const directory = self.identityDir(caller)
+        if readable(directory, "auth") && readable(directory, "pub") &&
+            readable(directory, "priv") {
+            if !self.hasTPM return .Err(failed(DescribeTPM(.Unavailable)))
+            const auth = readFile(directory, "auth") else reason {
+                return .Err(failed(reason))
+            }
+            const public = readFile(directory, "pub") else reason {
+                return .Err(failed(reason))
+            }
+            const private = readFile(directory, "priv") else reason {
+                return .Err(failed(reason))
+            }
+            const signed = self.tpm.Sign(auth, public, private, digest) else error {
+                return .Err(signFailure(error))
+            }
+            return .Ok(signed)
+        }
+        const der = readFile(directory, "key") else {
+            return .Err(noIdentity())
+        }
+        const key = crypto.ParseP256Key(der) else reason {
+            return .Err(failed(reason))
+        }
+        const signed = key.Sign(digest) else error {
+            return .Err(failed(crypto.Describe(error)))
+        }
+        .Ok(signed)
+    }
+
+    // Removes the caller's identity key, wiping its secrets first.
+    fn ForgetIdentityKey(&self, caller i64) Result<void, Failure> {
+        if caller < 0 return .Err(failure("NotAllowed", "no bus"))
+        const directory = self.identityDir(caller)
+        match readFile(directory, "auth") {
+            Ok(data): zeroed(join(directory, "auth"), data)
+            // There is nothing to wipe.
+            Err(reason): {}
+        }
+        match readFile(directory, "key") {
+            Ok(data): zeroed(join(directory, "key"), data)
+            // There is nothing to wipe.
+            Err(reason): {}
+        }
+        removeAll(directory) else reason {
+            return .Err(failed(reason))
+        }
+        .Ok
+    }
+}
+
+// Tells whether a message is one the identity key signs, and whether the
+// person must confirm it first because it acts for them.
+fn IdentityNeedsConfirm(message bytes.Bytes) Result<bool, Failure> {
+    match identity.Parse(message) {
+        Some(parsed): {}
+        None: {
+            const refused = "only sign-in messages are signed"
+            return .Err(failure("NotAllowed", refused))
+        }
+    }
+    .Ok(identity.Acts(message))
+}
+
+fn signFailure(error TPMError) Failure {
+    const words = DescribeTPM(error)
+    match error {
+        LockedOut: failure("LockedOut", words)
+        _: failed(words)
+    }
+}

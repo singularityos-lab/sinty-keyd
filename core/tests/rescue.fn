@@ -1,0 +1,146 @@
+package sinty.key
+
+import linux
+import std.format
+import std.text
+import texts
+import users
+
+struct rescuing {
+    place drives
+    home String
+}
+
+fn rescueFor(name String, body String) rescuing {
+    const place = drivesFor("rescue-" + name)
+    block(place.sys, "sdb2", "sdb", "8:18", true)
+    block(place.sys, "nvme1n1p1", "nvme1n1", "259:5", false)
+    block(place.sys, "nvme1n1p2", "nvme1n1", "259:6", false)
+    const classes = place.sys + "/sys/class/block"
+    const label = bytesOf("DEVTYPE=partition\nPARTNAME=atom-data\n")
+    writeMode(classes + "/nvme1n1p2/uevent", label, 420)
+    writeMode(classes + "/sdb2/uevent", bytesOf("DEVTYPE=partition\nPARTNAME=atom-data\n"), 420)
+    diskLink(place.sys, "usb1/sdb", "sdb")
+    diskLink(place.sys, "nvme/nvme0n1", "nvme0n1")
+    diskLink(place.sys, "nvme/nvme1n1", "nvme1n1")
+    writeMode(classes + "/nvme1n1/size", bytesOf("1000\n"), 420)
+    writeMode(place.info, bytesOf("22 1 8:18 / /var rw - f2fs /dev/sdb2 rw\n"), 420)
+    MakeAll(place.sys + "/proc", 493) else reason {
+        panic(reason)
+    }
+    writeMode(place.sys + "/proc/cmdline", bytesOf("quiet sing.portable=1\n"), 420)
+    const base = directoryOf(place.sys)
+    const tool = script(base, "sinty-rescue", body)
+    expect(pathExists(tool))
+    const home = base + "/home"
+    MakeAll(home, 448) else reason {
+        panic(reason)
+    }
+    rescuing { place = place home = home }
+}
+
+fn rescuerFor(setup rescuing) own Service {
+    var daemon = scannerFor(setup.place)
+    daemon.config.Rescue = directoryOf(setup.place.sys) + "/sinty-rescue"
+    daemon
+}
+
+fn rescuer(setup rescuing) users.User {
+    const found = users.LookupId(format.U32(linux.User())) else reason {
+        panic(reason)
+    }
+    var person = found
+    person.HomeDir = text.Copy(setup.home)
+    person
+}
+
+fn rescueStarted(result Result<void, Failure>) String {
+    match result {
+        Ok: ""
+        Err(problem): text.Copy(problem.Text)
+    }
+}
+
+fn settle(&daemon Service) RescueStatus {
+    var tries = 0
+    while tries < 100 {
+        match daemon.PollRescue() {
+            Waiting: {}
+            Idle: {
+                return .Idle
+            }
+            Ready(socket): {
+                return .Ready(text.Copy(socket))
+            }
+            Failed(problem): {
+                return .Failed(failure(problem.Name, problem.Text))
+            }
+        }
+        linux.Pause(50)
+        tries += 1
+    }
+    .Waiting
+}
+
+test "a rescue is offered only for installed systems when started from a Key" {
+    const setup = rescueFor("targets", "exit 0\n")
+    var daemon = rescuerFor(setup)
+    const got = daemon.rescueTargets()
+    expect(got.Len() == 1 && got.Device.At(0) == "/dev/nvme1n1")
+    expect(got.Size.At(0) == "512000" && got.Name.At(0) == "Internal Drive")
+    writeMode(setup.place.sys + "/proc/cmdline", bytesOf("quiet\n"), 420)
+    expect(daemon.rescueTargets().Len() == 0)
+}
+
+test "a rescue starts on the computer's drive and ends when asked" {
+    const arguments = absolute(freshRoot("rescue-args")) + "/args"
+    const setup = rescueFor(
+        "starts",
+        "echo \"$@\" > " + arguments + "\n: > \"$5\"\nexec sleep 30\n"
+    )
+    var daemon = rescuerFor(setup)
+    const person = rescuer(setup)
+    const onKey = daemon.StartRescue(person, "/dev/sdb")
+    expect(rescueStarted(onKey) == "this drive does not hold a Sinty installation")
+    expect(rescueStarted(daemon.StartRescue(person, "/dev/nvme1n1")) == "")
+    const socket = setup.place.sys + "/run/sinty-rescue/recovery.sock"
+    match settle(&daemon) {
+        Ready(found): expect(found == socket)
+        _: expect(false)
+    }
+    const wanted = "/dev/nvme1n1p2 /dev/nvme1n1p1 /dev/sdb1 " + setup.home +
+        "/Rescued " + socket
+    expect(texts.TrimSpace(fileText(arguments)) == wanted)
+    const folder = linux.Status(setup.home + "/Rescued") else error {
+        panic("no rescue folder")
+    }
+    expect((folder.Mode & 511) == 448)
+    const second = daemon.StartRescue(person, "/dev/nvme1n1")
+    expect(rescueStarted(second) == "a rescue is already running")
+    const me = i64.From(linux.User())
+    match daemon.EndRescue(me + 1) {
+        Ok: expect(false)
+        Err(problem): expect(problem.Name == "NotAllowed")
+    }
+    expect(failureName(daemon.EndRescue(me)) == "")
+    var tries = 0
+    while daemon.rescue.active && tries < 100 {
+        discard daemon.PollRescue()
+        linux.Pause(50)
+        tries += 1
+    }
+    expect(!daemon.rescue.active && !pathExists(socket))
+}
+
+test "a rescue tool that fails to start is reported and forgotten" {
+    const setup = rescueFor("fails", "exit 1\n")
+    var daemon = rescuerFor(setup)
+    expect(rescueStarted(daemon.StartRescue(rescuer(setup), "/dev/nvme1n1")) == "")
+    match settle(&daemon) {
+        Failed(problem): {
+            expect(problem.Text == "the rescue could not start on this drive")
+        }
+        _: expect(false)
+    }
+    expect(!daemon.rescue.active)
+}

@@ -172,6 +172,7 @@ struct Service {
     notes own collections.Queue<Note>
     exported bool
     syncing bool
+    rescue rescueRun
 
     // Reports whether a TPM was given.
     fn HasTPM(self) bool {
@@ -272,5 +273,6 @@ fn NewService(
         notes = collections.NewQueue<Note>()
         exported = false
         syncing = false
+        rescue = noRescue()
     }
 }

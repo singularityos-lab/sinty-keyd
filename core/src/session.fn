@@ -454,8 +454,7 @@ methods Service {
         self.note(false, "BadgeKeyRemoved", busservice.NewShape(""))
     }
 
-    // Returns the milliseconds until something is due, or -1.
-    fn Deadline(self) i64 {
+    fn badgeDeadline(self) i64 {
         if !self.session.active || self.session.deadline == 0 return 0 - 1
         const now = linux.MonotonicMicroseconds()
         if now >= self.session.deadline return 0
@@ -467,9 +466,9 @@ methods Service {
     }
 
     // Does what is due: ends a badge session whose Key did not come back
-    // in time.
+    // in time. A starting rescue is looked at by `PollRescue`.
     fn Due(&self) void {
-        if self.Deadline() != 0 return
+        if self.badgeDeadline() != 0 return
         if !self.session.active || !self.session.removed return
         // Nobody waits for the answer of a session ended by its timer.
         discard self.endBadge(true)

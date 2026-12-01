@@ -1,0 +1,328 @@
+package sinty.key
+
+import linux
+import std.format
+import std.text
+import texts
+import users
+
+fn rescueWait() u64 {
+    300000000
+}
+
+fn notPortable() Failure {
+    failed("this computer is not running from a Sinty Key")
+}
+
+fn noTarget() Failure {
+    failed("this drive does not hold a Sinty installation")
+}
+
+fn rescueBusy() Failure {
+    failed("a rescue is already running")
+}
+
+fn noRescueRunning() Failure {
+    failed("no rescue is running")
+}
+
+// The rescue of an installed system started from a Key, while its tool
+// runs.
+struct rescueRun {
+    active bool
+    ready bool
+    process i32
+    user i64
+    group i64
+    socket String
+    deadline u64
+    lingering i32
+}
+
+fn noRescue() rescueRun {
+    rescueRun {
+        active = false
+        ready = false
+        process = 0
+        user = 0
+        group = 0
+        socket = ""
+        deadline = 0
+        lingering = 0
+    }
+}
+
+// How a rescue that was asked for is doing.
+enum RescueStatus {
+    // No rescue waits to start.
+    Idle
+    // The rescue tool runs but has not opened its socket yet.
+    Waiting
+    // The rescue is ready on its socket.
+    Ready(socket String)
+    // The rescue could not start.
+    Failed(problem Failure)
+}
+
+methods Service {
+    fn portable(self) bool {
+        const line = readTrim(join(self.config.SysRoot, "proc/cmdline"))
+        texts.Fields(line).Contains("sing.portable=1")
+    }
+
+    fn disks(self) texts.List {
+        const names = SortedNames(join(self.config.SysRoot, "sys/class/block"))
+        var out = texts.NewList()
+        var index = 0
+        while index < names.Len() {
+            const name = names.At(index)
+            index += 1
+            if ignoredDisk(name) || self.isPartition(name) continue
+            out.Append(text.Copy(name))
+        }
+        out
+    }
+
+    fn bootDisk(self) String {
+        const mounted = self.mountedDevices()
+        const disks = self.disks()
+        var index = 0
+        while index < disks.Len() {
+            const disk = disks.At(index)
+            index += 1
+            const parts = self.partitions(disk)
+            var part = 0
+            while part < parts.Len() {
+                const point = self.mountOf(parts.At(part), mounted)
+                part += 1
+                if point == "/var" || point == "/" return text.Copy(disk)
+            }
+        }
+        ""
+    }
+
+    fn rescueTargets(self) DriveList {
+        var out = noDrives()
+        if !self.portable() return out
+        const boot = self.bootDisk()
+        const mounted = self.mountedDevices()
+        const disks = self.disks()
+        var index = 0
+        while index < disks.Len() {
+            const disk = disks.At(index)
+            index += 1
+            if disk == boot || self.removable(disk) continue
+            var data = false
+            var busy = false
+            const parts = self.partitions(disk)
+            var part = 0
+            while part < parts.Len() {
+                const name = parts.At(part)
+                part += 1
+                if self.partLabel(name) == "atom-data" {
+                    data = true
+                }
+                if !userMount(self.mountOf(name, mounted)) {
+                    busy = true
+                }
+            }
+            if !data || busy continue
+            const sectors = numberOrZero(readTrim(join(self.blockDir(disk), "size")))
+            out.Device.Append("/dev/" + disk)
+            out.Name.Append(self.driveName(disk, "Internal Drive"))
+            out.Size.Append(format.U64(sectors * 512))
+            out.Root.Append("")
+            out.Key.Append("0")
+            out.Startup.Append("1")
+        }
+        out
+    }
+
+    // Lists the installed systems a Key can rescue.
+    fn RescueTargets(self, caller i64) Result<DriveList, Failure> {
+        const person = self.caller(caller) else problem {
+            return .Err(problem)
+        }
+        .Ok(self.rescueTargets())
+    }
+
+    fn rescueRoot(self) String {
+        join(self.config.SysRoot, "run/sinty-rescue")
+    }
+
+    // Starts the rescue of an installed system for an administrator; its
+    // socket comes later from `PollRescue`.
+    fn Rescue(&self, caller i64, device String) Result<void, Failure> {
+        if !self.admin(caller) {
+            const refused = "only an administrator can rescue a computer"
+            return .Err(failure("NotAllowed", refused))
+        }
+        const person = self.caller(caller) else problem {
+            return .Err(problem)
+        }
+        self.StartRescue(person, device)
+    }
+
+    // Starts the rescue tool on the installed system of a drive, saving
+    // into the Rescued folder of an account.
+    fn StartRescue(&self, person users.User, device String) Result<void, Failure> {
+        if !self.portable() return .Err(notPortable())
+        const disk = baseName(device)
+        const targets = self.rescueTargets()
+        if !targets.Device.Contains("/dev/" + disk) return .Err(noTarget())
+        var data = ""
+        const parts = self.partitions(disk)
+        var index = 0
+        while index < parts.Len() {
+            if self.partLabel(parts.At(index)) == "atom-data" {
+                data = text.Copy(parts.At(index))
+            }
+            index += 1
+        }
+        const user = atoiZero(person.Uid)
+        const group = atoiZero(person.Gid)
+        if self.rescue.active return .Err(rescueBusy())
+        const out = join(person.HomeDir, "Rescued")
+        MakeAll(out, 448) else reason {
+            return .Err(failed(reason))
+        }
+        linux.ChangeLinkOwner(out, user, group) else error {
+            return .Err(failed(PathFailure("lchown", out, error)))
+        }
+        const root = self.rescueRoot()
+        MakeAll(root, 457) else reason {
+            return .Err(failed(reason))
+        }
+        const socket = join(root, "recovery.sock")
+        // A socket left by an earlier rescue may or may not be there.
+        discard linux.RemovePath(socket)
+        var keyESP = ""
+        const boot = self.bootDisk()
+        if boot != "" {
+            keyESP = "/dev/" + PartName(boot, 1)
+        }
+        const arguments = self.config.Rescue + "\0/dev/" + data + "\0/dev/" +
+            PartName(disk, 1) + "\0" + keyESP + "\0" + out + "\0" + socket + "\0"
+        var program = linux.NewProgram(self.config.Rescue, arguments)
+        program.Environment = toolEnvironment()
+        program.NewSession = true
+        const process = linux.Start(program) else error {
+            return .Err(failed(PathFailure("fork/exec", self.config.Rescue, error)))
+        }
+        self.rescue = rescueRun {
+            active = true
+            ready = false
+            process = process
+            user = user
+            group = group
+            socket = socket
+            deadline = linux.MonotonicMicroseconds() + rescueWait()
+            lingering = self.rescue.lingering
+        }
+        .Ok
+    }
+
+    fn stopRescue(self) void {
+        // A rescue tool that already ended needs nothing.
+        discard linux.Signal(0 - self.rescue.process, 15)
+    }
+
+    fn rescueEnded(&self) void {
+        // The socket goes with the tool, whether or not it made one.
+        discard linux.RemovePath(self.rescue.socket)
+        self.rescue = rescueRun {
+            active = false
+            ready = false
+            process = 0
+            user = 0
+            group = 0
+            socket = ""
+            deadline = 0
+            lingering = self.rescue.lingering
+        }
+    }
+
+    fn collectLingering(&self) void {
+        if self.rescue.lingering == 0 return
+        const ended = linux.Collect(self.rescue.lingering) else {
+            self.rescue.lingering = 0
+            return
+        }
+        if ended.Any() {
+            self.rescue.lingering = 0
+        }
+    }
+
+    // Looks at the rescue tool: whether it ended, opened its socket or ran
+    // out of time. The loop calls it whenever a child ends and while
+    // `RescueStarting` holds.
+    fn PollRescue(&self) RescueStatus {
+        self.collectLingering()
+        if !self.rescue.active return .Idle
+        const ended = linux.Collect(self.rescue.process) else {
+            return .Idle
+        }
+        if ended.Any() {
+            const waited = !self.rescue.ready
+            self.rescueEnded()
+            if waited {
+                return .Failed(failed("the rescue could not start on this drive"))
+            }
+            return .Idle
+        }
+        if self.rescue.ready return .Idle
+        match linux.Status(self.rescue.socket) {
+            Ok(found): {
+                const socket = text.Copy(self.rescue.socket)
+                match linux.ChangeOwner(socket, self.rescue.user, self.rescue.group) {
+                    Ok: {}
+                    Err(error): {
+                        self.stopRescue()
+                        self.rescue.lingering = self.rescue.process
+                        self.rescueEnded()
+                        return .Failed(failed(PathFailure("chown", socket, error)))
+                    }
+                }
+                self.rescue.ready = true
+                return .Ready(socket)
+            }
+            // The tool has not opened it yet.
+            Err(error): {}
+        }
+        if linux.MonotonicMicroseconds() >= self.rescue.deadline {
+            self.stopRescue()
+            self.rescue.lingering = self.rescue.process
+            self.rescueEnded()
+            return .Failed(failed("the rescue did not start in time"))
+        }
+        .Waiting
+    }
+
+    // Reports whether a rescue waits for its socket, so the loop looks
+    // again soon.
+    fn RescueStarting(self) bool {
+        self.rescue.active && !self.rescue.ready
+    }
+
+    // Ends the running rescue for whoever started it, or root.
+    fn EndRescue(self, caller i64) Result<void, Failure> {
+        if caller < 0 return .Err(failed("no bus"))
+        if !self.rescue.active return .Err(noRescueRunning())
+        if caller != self.rescue.user && caller != 0 {
+            return .Err(failure("NotAllowed", "not allowed"))
+        }
+        linux.Signal(0 - self.rescue.process, 15) else error {
+            return .Err(failed(linux.ErrorText(linux.ErrorNumber(error))))
+        }
+        .Ok
+    }
+
+    // Returns the milliseconds until something is due, or -1: the end of
+    // a badge session's grace, or the next look at a starting rescue.
+    fn Deadline(self) i64 {
+        const badge = self.badgeDeadline()
+        if !self.RescueStarting() return badge
+        if badge >= 0 && badge < 100 return badge
+        100
+    }
+}
