@@ -1,5 +1,6 @@
 package sinty.key
 
+import recoverycode
 import linux
 import std.bytes
 import std.format
@@ -122,7 +123,7 @@ test "recovery codes are written and typed as Go does" {
     while index < lines.Len() {
         const parts = texts.Split(lines.At(index), 32)
         if parts.At(0) == "normalize" {
-            const typed = NormalizeCode("ab cd-ef ghij-klmno pqéz")
+            const typed = recoverycode.Normalize("ab cd-ef ghij-klmno pqéz")
             expect(texts.Hex(typed) == parts.At(1))
             seen += 1
         }
@@ -133,7 +134,7 @@ test "recovery codes are written and typed as Go does" {
                 expect(false)
                 return
             }
-            expect(CodeOf(raw) == parts.At(1))
+            expect(recoverycode.Of(raw) == parts.At(1))
             seen += 1
         }
         index += 1

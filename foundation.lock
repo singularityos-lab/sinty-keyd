@@ -2,14 +2,15 @@ format foundation.lock/v1
 root sinty.keyd 1.0.0
 target linux
 package busservice 0.1.16 sha256:1e3e237fccd399449c349a73b85ba44799606960ec5a2a24e07577dc8381ccb9 registry foundation
-package crypto 0.1.0 sha256:8d57056fe53b7cafe19d0f8f19dc126a37f576889b7eecbe81fb1359d110b8c3 registry foundation
+package crypto 0.1.1 sha256:2c7ac841d0842e56b7af64fe2b4f42439a434c3202967a3ae72bcb4babe7788e registry foundation
 package dbus 0.1.4 sha256:c59768dbce11f6f46ffa0274d26b6bbf73e5770f62c09678ac0f9d2e5eebc447 registry foundation
 package fido2 0.1.0 sha256:20604b090530400f454c25337e9b72ccc2afd19882e036b103e1b31cdc48d95a registry foundation
 package flags 0.1.0 sha256:dc5caa461a424752301eba68285ed3f178807d76bd03533aaef511b236ee6c75 registry foundation
 package gojson 0.1.0 sha256:cb7c8f5094976b932aa35a3ab81e48391c149270b9352836d8fead03a870dd22 registry foundation
 package linux 0.1.33 sha256:dd77dc8a2d09cb0dc560af23af8f37504d504debb740a0b3b001022aae6c24f6 registry foundation
+package recoverycode 0.1.0 sha256:87a195f9a034200a00621b64d98c067a2e10b218796dcc898f2650758f98a5d0 registry foundation
 package sinty.identity 0.1.0 sha256:c9f399902c0e8ed85f169b30abeeec6aaaa7a5ea5fb8a3552fe47129440c2337 registry foundation
-package sinty.key 1.0.0 sha256:1adcb2e58aa0fb960066cd6e95efe587808304d18fb144e873a757f7af36e479 path core
+package sinty.key 1.0.0 sha256:c3055bb7809c239e1d5164c4fcf954a9fb9dcaf41a040b5dd263e42a215438a7 path core
 package sysfiles 0.1.4 sha256:42a8ae093b0347f722a16675e0971a493ee6a2648b5ace4b9e16516883fa171a registry foundation
 package tar 0.1.0 sha256:c872ccf30ca9d97bfb3c3e2fddca6be032ced1812220767a8cc76edf8f419ff7 registry foundation
 package texts 0.1.8 sha256:6999aabe097519d24cf86eb1a0a2dbbea285043c8decd09d258afaed91a6e938 registry foundation
@@ -24,12 +25,14 @@ edge fido2 texts
 edge flags texts
 edge gojson texts
 edge linux texts
+edge recoverycode texts
 edge sinty.identity texts
 edge sinty.key busservice
 edge sinty.key crypto
 edge sinty.key fido2
 edge sinty.key gojson
 edge sinty.key linux
+edge sinty.key recoverycode
 edge sinty.key sinty.identity
 edge sinty.key tar
 edge sinty.key texts

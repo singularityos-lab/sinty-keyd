@@ -184,8 +184,8 @@ fn xorWith(data bytes.Bytes, mask bytes.Bytes) own bytes.Bytes {
     made
 }
 
-// A TPM made of software for tests: it seals by masking with a hash of its name and the PIN, and counts the
-// wrong PINs it saw.
+// A TPM made of software for tests: it seals by masking with a hash of
+// its name and the PIN, and counts the wrong PINs it saw.
 struct FakeTPM implements TPM {
     // Names the computer.
     Name String

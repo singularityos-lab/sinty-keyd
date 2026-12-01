@@ -1,5 +1,6 @@
 package sinty.key
 
+import recoverycode
 import linux
 import std.bytes
 import std.text
@@ -91,7 +92,7 @@ test "a backup brings the files back with the recovery code" {
     const code = RecoveryCode() else {
         panic("code")
     }
-    const wrapped = Wrap(master, NormalizeCode(code)) else {
+    const wrapped = Wrap(master, recoverycode.Normalize(code)) else {
         panic("wrap")
     }
     const path = scratch("run-backup-round/key.bak")
@@ -139,7 +140,7 @@ test "a damaged backup is refused as damaged" {
     const code = RecoveryCode() else {
         panic("code")
     }
-    const wrapped = Wrap(master, NormalizeCode(code)) else {
+    const wrapped = Wrap(master, recoverycode.Normalize(code)) else {
         panic("wrap")
     }
     const base = scratch("run-backup-damage/")
@@ -175,7 +176,7 @@ test "a backup made here opens in an earlier release" {
     ) else {
         panic("hex")
     }
-    const wrapped = Wrap(master, NormalizeCode("0123456789ABCDEFGHJKMNPQRS")) else {
+    const wrapped = Wrap(master, recoverycode.Normalize("0123456789ABCDEFGHJKMNPQRS")) else {
         panic("wrap")
     }
     writeBackupFile(

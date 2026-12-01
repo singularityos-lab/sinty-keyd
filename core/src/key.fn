@@ -1,5 +1,6 @@
 package sinty.key
 
+import recoverycode
 import crypto
 import gojson
 import linux
@@ -489,7 +490,7 @@ methods Key {
 
     fn recoveryMaster(self, code String) Result<own bytes.Bytes, KeyError> {
         const blob = blobBytes(self.Header.Recovery)
-        const master = Unwrap(blob, NormalizeCode(code)) else error {
+        const master = Unwrap(blob, recoverycode.Normalize(code)) else error {
             match error {
                 WrongSecret: {
                     return .Err(.WrongCode)

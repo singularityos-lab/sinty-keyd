@@ -1,5 +1,6 @@
 package sinty.key
 
+import recoverycode
 import crypto
 import gojson
 import linux
@@ -620,7 +621,7 @@ fn OpenBackup(descriptor i32, code String) Result<own OpenedBackup, BackupError>
     const meta = readMeta(descriptor) else error {
         return .Err(error)
     }
-    const master = Unwrap(blobBytes(meta.Recovery), NormalizeCode(code)) else error {
+    const master = Unwrap(blobBytes(meta.Recovery), recoverycode.Normalize(code)) else error {
         match error {
             WrongSecret: {
                 return .Err(.WrongCode)

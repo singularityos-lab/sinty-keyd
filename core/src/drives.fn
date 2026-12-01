@@ -261,8 +261,9 @@ struct Step {
     Files bool
 }
 
-// Runs a step, turning what it prints into progress: `file i n name` lines cover the first tenth of the
-// step's span and `progress p` lines the rest.
+// Runs a step, turning what it prints into progress: `file i n name`
+// lines cover the first tenth of the step's span and `progress p` lines
+// the rest.
 fn RunStep(&progress DriveProgress, device String, step Step) Result<void, String> {
     const name = firstArgument(step.Arguments)
     if linux.FindProgram(name) == "" return .Err(notFound(name))

@@ -112,7 +112,8 @@ methods Service {
     }
 
     // Takes the open Keys and the badge session a job left, telling the
-    // bus what changed: the open Keys first, then the badge. The Keys present stay as this service found them.
+    // bus what changed: the open Keys first, then the badge. The Keys
+    // present stay as this service found them.
     fn AdoptState(&self, saved String) void {
         const roots = self.opened.roots.Sorted()
         const badge = self.BadgeKey()

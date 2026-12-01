@@ -11,5 +11,6 @@ dependency crypto ^0.1.0 registry foundation
 dependency fido2 ^0.1.0 registry foundation
 dependency gojson ^0.1.0 registry foundation
 dependency linux ^0.1.33 registry foundation
+dependency recoverycode ^0.1.0 registry foundation
 dependency texts ^0.1.8 registry foundation
 dependency tar ^0.1.0 registry foundation

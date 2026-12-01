@@ -1,6 +1,7 @@
 package sinty.key
 
 import crypto
+import recoverycode
 import std.bytes
 import std.text
 import texts
@@ -110,74 +111,10 @@ fn Unwrap(blob bytes.Bytes, secret bytes.Bytes) Result<own bytes.Bytes, SealErro
 // Makes a recovery code: 16 random bytes in Crockford base32, in groups
 // of five characters joined by dashes.
 fn RecoveryCode() Result<String, SealError> {
-    const raw = Random(16) else error {
-        return .Err(error)
+    const code = recoverycode.New() else {
+        return .Err(.Failed)
     }
-    .Ok(CodeOf(raw))
-}
-
-// Writes bytes as a recovery code, the way RecoveryCode does.
-fn CodeOf(raw bytes.Bytes) String {
-    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
-    var out = ""
-    var gathered u64 = 0
-    var bits u64 = 0
-    var emitted u64 = 0
-    var index u64 = 0
-    while index < byteCount(raw) {
-        const value = raw.At(index) else {
-            return out
-        }
-        gathered = ((gathered << 8) | value) & 4294967295
-        bits += 8
-        while bits >= 5 {
-            bits -= 5
-            if emitted != 0 && emitted % 5 == 0 {
-                out += "-"
-            }
-            const digit = (gathered >> bits) & 31
-            out += texts.Slice(alphabet, digit, digit + 1)
-            emitted += 1
-        }
-        index += 1
-    }
-    out
-}
-
-// Turns a typed recovery code into the bytes it stands for: letters in
-// upper case, spaces and dashes dropped, O read as 0 and I and L as 1, in
-// groups of five. A character beyond ASCII counts as
-// the low byte of its code point.
-fn NormalizeCode(code String) own bytes.Bytes {
-    var hex = ""
-    var count u64 = 0
-    var at u64 = 0
-    const size = text.ByteLen(code)
-    while at < size {
-        const read = texts.RuneAt(code, at)
-        at += read.Width
-        var value = read.Code
-        if value >= 97 && value <= 122 {
-            value -= 32
-        } else {
-            if value == 32 || value == 45 continue
-        }
-        if value == 79 {
-            value = 48
-        }
-        if value == 73 || value == 76 {
-            value = 49
-        }
-        if count != 0 && count % 5 == 0 {
-            hex += "2d"
-        }
-        hex += hexByte(value & 255)
-        count += 1
-    }
-    const made = texts.FromHex(hex) else {
-        return bytes.FromText("")
-    }
-    made
+    .Ok(code)
 }
 
 fn hexByte(value u64) String {
