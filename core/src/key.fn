@@ -1,0 +1,653 @@
+package sinty.key
+
+import crypto
+import gojson
+import linux
+import std.bytes
+import std.format
+import std.text
+import texts
+
+// Holds the shortest PIN a Key takes.
+fn MinPIN() u64 {
+    4
+}
+
+// Names the relying party the Key's security keys register with.
+fn RelyingParty() String {
+    "sinty-key"
+}
+
+// Holds how many security keys a Key holds at most.
+fn MaxFactors() i32 {
+    8
+}
+
+// Holds the longest name a security key may have, in bytes.
+fn MaxNameLen() u64 {
+    64
+}
+
+// Names the mode of an unlock through a remembered computer's TPM.
+fn Trusted() String {
+    "trusted"
+}
+
+// Names the mode of an unlock with the PIN alone.
+fn Guest() String {
+    "guest"
+}
+
+// A Sinty Key: a drive mounted at a root and its key file header.
+struct Key {
+    // Names where the drive is mounted.
+    Root String
+    // Holds the key file header.
+    Header Header
+}
+
+// A new Key and the recovery code that was made for it.
+struct Created {
+    // Holds the Key.
+    Key Key
+    // Holds the recovery code, to show once.
+    Code String
+}
+
+// The master key an unlock opened and how it was opened.
+struct Unlocked {
+    // Holds the 32-byte master key.
+    Master own bytes.Bytes
+    // Holds Trusted or Guest.
+    Mode String
+}
+
+// Returns the time now as Go writes it for the key file: UTC, to the
+// second.
+fn NowText() String {
+    const seconds = linux.ClockMicroseconds() / 1000000
+    const signed = i64.From(seconds) else {
+        return "0001-01-01T00:00:00Z"
+    }
+    const written = gojson.FormatTime(gojson.UnixTime(signed, 0)) else {
+        return "0001-01-01T00:00:00Z"
+    }
+    written
+}
+
+fn randomHex(count u64) Result<String, KeyError> {
+    const made = Random(count) else error {
+        return .Err(.Seal(error))
+    }
+    .Ok(texts.Hex(made))
+}
+
+fn guestSecret(pin String, secret String, factor bytes.Bytes) own bytes.Bytes {
+    const made = texts.FromHex(
+        texts.Hex(bytes.FromText(pin)) + "00" + blobHex(secret) +
+        texts.Hex(factor)
+    ) else {
+        return bytes.FromText("")
+    }
+    made
+}
+
+fn blobHex(value String) String {
+    if value == "-" return ""
+    text.Copy(value)
+}
+
+fn empty() own bytes.Bytes {
+    bytes.FromText("")
+}
+
+// Makes a drive a Key with a PIN and no owner.
+fn Create(root String, pin String) Result<Created, KeyError> {
+    CreateFor(root, pin, "")
+}
+
+// Makes a drive a Key with a PIN for an owner: a new master key, wrapped
+// with the PIN and with a new recovery code.
+fn CreateFor(root String, pin String, owner String) Result<Created, KeyError> {
+    if text.ByteLen(pin) < MinPIN() return .Err(.ShortPIN)
+    match ReadHeader(root) {
+        Ok(found): {
+            return .Err(.Exists)
+        }
+        Err(error): {
+            if !isNoKey(error) return .Err(.File(error))
+        }
+    }
+    const master = Random(32) else error {
+        return .Err(.Seal(error))
+    }
+    const secret = randomHex(32) else error {
+        return .Err(error)
+    }
+    const id = randomHex(8) else error {
+        return .Err(error)
+    }
+    const code = RecoveryCode() else error {
+        return .Err(.Seal(error))
+    }
+    var header = emptyHeader()
+    header.Format = FormatBase()
+    header.ID = id
+    header.Level = "base"
+    header.Owner = text.Copy(owner)
+    header.Created = NowText()
+    header.Secret = secret
+    header.PINEpoch = 1
+    header.Slots.Null = false
+    const guest = Wrap(master, guestSecret(pin, header.Secret, empty())) else error {
+        return .Err(.Seal(error))
+    }
+    header.Guest = texts.Hex(guest)
+    const recovery = Wrap(master, bytes.FromText(code)) else error {
+        return .Err(.Seal(error))
+    }
+    header.Recovery = texts.Hex(recovery)
+    var key = Key { Root = text.Copy(root) Header = header }
+    key.save(master) else error {
+        return .Err(error)
+    }
+    .Ok(Created { Key = key Code = code })
+}
+
+// Opens the Key on a drive mounted at a root.
+fn OpenKey(root String) Result<Key, KeyError> {
+    const header = ReadHeader(root) else error {
+        return .Err(.File(error))
+    }
+    .Ok(Key { Root = text.Copy(root) Header = header })
+}
+
+// Derives the 64-byte key that encrypts the Key's data from its master
+// key.
+fn DataKey(master bytes.Bytes) own bytes.Bytes {
+    const info = bytes.FromText("sinty-key data v1")
+    const made = crypto.Hkdf(master, empty(), info, 64) else {
+        return empty()
+    }
+    made
+}
+
+// Masks data with a pad derived from a security key's factor; data
+// unchanged when there is no factor.
+fn mask(data bytes.Bytes, factor bytes.Bytes) own bytes.Bytes {
+    if byteCount(factor) == 0 {
+        const copied = data.Copy() else {
+            return empty()
+        }
+        return copied
+    }
+    const info = bytes.FromText("sinty-key factor tpm v1")
+    const pad = crypto.Hkdf(factor, empty(), info, byteCount(data)) else {
+        return empty()
+    }
+    xorWith(data, pad)
+}
+
+methods Key {
+    fn save(&self, master bytes.Bytes) Result<void, KeyError> {
+        Sign(&self.Header, master) else error {
+            return .Err(.File(error))
+        }
+        WriteHeader(self.Root, self.Header) else error {
+            return .Err(.File(error))
+        }
+        .Ok
+    }
+
+    fn guest(self, pin String, factor bytes.Bytes) Result<own bytes.Bytes, KeyError> {
+        const blob = blobBytes(self.Header.Guest)
+        const secret = guestSecret(pin, self.Header.Secret, factor)
+        const master = Unwrap(blob, secret) else error {
+            match error {
+                WrongSecret: {
+                    return .Err(.WrongPIN)
+                }
+                _: {
+                    return .Err(.Seal(error))
+                }
+            }
+        }
+        Verify(self.Header, master) else error {
+            return .Err(.File(error))
+        }
+        .Ok(master)
+    }
+
+    // Finds the slot of this computer: -1 when there is none or no TPM,
+    // Copy when the Key is older than the TPM's counter says.
+    fn slot(self, &tpm TPM) Result<i32, KeyError> {
+        const pc = match tpm.Fingerprint() {
+            Ok(found): found
+            Err(error): {
+                return .Ok(0 - 1)
+            }
+        }
+        const index = self.Header.Slots.Find(pc)
+        if index < 0 return .Ok(0 - 1)
+        const counter = tpm.Counter(self.Header.Slots.CounterAt(index)) else error {
+            return .Err(.TPM(error))
+        }
+        if self.Header.Slots.GenerationAt(index) < counter {
+            return .Err(.Copy)
+        }
+        .Ok(index)
+    }
+
+    // Reports whether the Key is an older copy for this computer.
+    fn IsCopy(self, &tpm TPM) bool {
+        match self.slot(&tpm) {
+            Ok(index): false
+            Err(error): match error {
+                Copy: true
+                _: false
+            }
+        }
+    }
+
+    fn advance(&self, &tpm TPM, index i32, master bytes.Bytes) Result<void, KeyError> {
+        const counter = tpm.Counter(self.Header.Slots.CounterAt(index)) else error {
+            return .Err(.TPM(error))
+        }
+        self.Header.Slots.Generation.Set(index, format.U64(counter + 1))
+        self.Header.Slots.LastUsed.Set(index, NowText())
+        self.save(master) else error {
+            return .Err(error)
+        }
+        match tpm.Bump(self.Header.Slots.CounterAt(index)) {
+            Ok(value): .Ok
+            Err(error): .Err(.TPM(error))
+        }
+    }
+
+    fn factorOf(self, master bytes.Bytes) Result<own bytes.Bytes, KeyError> {
+        if !self.Header.Strong() return .Ok(empty())
+        const factor = Unwrap(blobBytes(self.Header.FactorKey), master) else error {
+            return .Err(.Seal(error))
+        }
+        .Ok(factor)
+    }
+
+    fn reseal(
+        &self,
+        &tpm TPM,
+        index i32,
+        master bytes.Bytes,
+        pin String
+    ) Result<void, KeyError> {
+        const factor = self.factorOf(master) else error {
+            return .Err(error)
+        }
+        const payload = mask(master, factor)
+        const sealed = tpm.Seal(payload, pin) else error {
+            return .Err(.TPM(error))
+        }
+        self.Header.Slots.Public.Set(index, texts.Hex(sealed.Public))
+        self.Header.Slots.Private.Set(index, texts.Hex(sealed.Private))
+        self.Header.Slots.PINEpoch.Set(index, format.U64(self.Header.PINEpoch))
+        .Ok
+    }
+
+    fn touch(self, &keys SecurityKeys) Result<own bytes.Bytes, KeyError> {
+        if !self.Header.Strong() return .Ok(empty())
+        const salt = blobBytes(self.Header.FactorSalt)
+        const ids = texts.Join(self.Header.Factors.ID, " ")
+        const answer = keys.Secret(RelyingParty(), ids, salt) else error {
+            if lacksCredential(error) {
+                return .Err(.UnknownFactor)
+            }
+            return .Err(error)
+        }
+        const at = self.Header.Factors.Find(texts.Hex(answer.Used))
+        if at < 0 return .Err(.UnknownFactor)
+        const wrapped = blobBytes(self.Header.Factors.Wrapped.At(at))
+        const factor = Unwrap(wrapped, answer.Output) else {
+            return .Err(.UnknownFactor)
+        }
+        .Ok(factor)
+    }
+
+    fn unlockGuest(self, &keys SecurityKeys, pin String) Result<own bytes.Bytes, KeyError> {
+        const factor = self.touch(&keys) else error {
+            return .Err(error)
+        }
+        self.guest(pin, factor)
+    }
+
+    // Unlocks the Key with its PIN: through this computer's TPM when it
+    // remembers the Key, with the PIN alone otherwise.
+    fn Unlock(
+        &self,
+        &tpm TPM,
+        &keys SecurityKeys,
+        pin String
+    ) Result<Unlocked, KeyError> {
+        const index = self.slot(&tpm) else error {
+            return .Err(error)
+        }
+        const factor = self.touch(&keys) else error {
+            return .Err(error)
+        }
+        const remembered = index >= 0 &&
+            self.Header.Slots.EpochAt(index) == self.Header.PINEpoch
+        if remembered {
+            const public = blobBytes(self.Header.Slots.Public.At(index))
+            const private = blobBytes(self.Header.Slots.Private.At(index))
+            match tpm.Unseal(pin, public, private) {
+                Ok(sealed): {
+                    const master = mask(sealed, factor)
+                    Verify(self.Header, master) else error {
+                        return .Err(.File(error))
+                    }
+                    self.advance(&tpm, index, master) else error {
+                        return .Err(error)
+                    }
+                    return .Ok(Unlocked { Master = master Mode = Trusted() })
+                }
+                Err(error): {}
+            }
+        }
+        const master = self.guest(pin, factor) else error {
+            return .Err(error)
+        }
+        if index >= 0 {
+            const sealedAgain = match self.reseal(&tpm, index, master, pin) {
+                Ok: true
+                Err(error): false
+            }
+            if sealedAgain {
+                match self.advance(&tpm, index, master) {
+                    Ok: {
+                        return .Ok(Unlocked { Master = master Mode = Trusted() })
+                    }
+                    Err(error): {}
+                }
+            }
+        }
+        .Ok(Unlocked { Master = master Mode = Guest() })
+    }
+
+    // Makes this computer remember the Key, so its TPM unlocks it with the
+    // PIN.
+    fn Remember(
+        &self,
+        &tpm TPM,
+        &keys SecurityKeys,
+        pin String,
+        name String,
+        firmware String
+    ) Result<void, KeyError> {
+        const pc = tpm.Fingerprint() else error {
+            return .Err(.TPM(error))
+        }
+        const master = self.unlockGuest(&keys, pin) else error {
+            return .Err(error)
+        }
+        const old = self.Header.Slots.Find(pc)
+        if old >= 0 {
+            self.Header.Slots.Name.Set(old, text.Copy(name))
+            if firmware != "" {
+                self.Header.Slots.Firmware.Set(old, text.Copy(firmware))
+            }
+            self.reseal(&tpm, old, master, pin) else error {
+                return .Err(error)
+            }
+            return self.advance(&tpm, old, master)
+        }
+        const counter = tpm.NewCounter() else error {
+            return .Err(.TPM(error))
+        }
+        self.Header.Slots.Add(pc, name, counter, firmware)
+        const index = self.Header.Slots.Len() - 1
+        match self.reseal(&tpm, index, master, pin) {
+            Ok: {}
+            Err(error): {
+                self.Header.Slots.RemoveAt(index)
+                return .Err(error)
+            }
+        }
+        self.advance(&tpm, index, master)
+    }
+
+    // Makes the Key forget a computer.
+    fn Forget(
+        &self,
+        &tpm TPM,
+        &keys SecurityKeys,
+        pin String,
+        pc String
+    ) Result<void, KeyError> {
+        const master = self.unlockGuest(&keys, pin) else error {
+            return .Err(error)
+        }
+        const index = self.Header.Slots.Find(pc)
+        if index < 0 return .Err(.NotRemembered)
+        const counter = self.Header.Slots.CounterAt(index)
+        self.Header.Slots.RemoveAt(index)
+        self.save(master) else error {
+            return .Err(error)
+        }
+        match tpm.Fingerprint() {
+            Ok(here): {
+                if here == pc {
+                    match tpm.Bump(counter) {
+                        Ok(value): {}
+                        Err(error): {
+                            return .Err(.TPM(error))
+                        }
+                    }
+                }
+            }
+            Err(error): {}
+        }
+        .Ok
+    }
+
+    fn setPIN(&self, &tpm TPM, master bytes.Bytes, pin String) Result<void, KeyError> {
+        if text.ByteLen(pin) < MinPIN() return .Err(.ShortPIN)
+        const factor = self.factorOf(master) else error {
+            return .Err(error)
+        }
+        const guest = Wrap(master, guestSecret(pin, self.Header.Secret, factor)) else error {
+            return .Err(.Seal(error))
+        }
+        self.Header.Guest = texts.Hex(guest)
+        self.Header.PINEpoch += 1
+        match tpm.Fingerprint() {
+            Ok(pc): {
+                const index = self.Header.Slots.Find(pc)
+                if index >= 0 {
+                    self.reseal(&tpm, index, master, pin) else error {
+                        return .Err(error)
+                    }
+                    return self.advance(&tpm, index, master)
+                }
+            }
+            Err(error): {}
+        }
+        self.save(master)
+    }
+
+    // Changes the PIN.
+    fn ChangePIN(
+        &self,
+        &tpm TPM,
+        &keys SecurityKeys,
+        old String,
+        pin String
+    ) Result<void, KeyError> {
+        if text.ByteLen(pin) < MinPIN() return .Err(.ShortPIN)
+        const master = self.unlockGuest(&keys, old) else error {
+            return .Err(error)
+        }
+        self.setPIN(&tpm, master, pin)
+    }
+
+    fn recoveryMaster(self, code String) Result<own bytes.Bytes, KeyError> {
+        const blob = blobBytes(self.Header.Recovery)
+        const master = Unwrap(blob, NormalizeCode(code)) else error {
+            match error {
+                WrongSecret: {
+                    return .Err(.WrongCode)
+                }
+                _: {
+                    return .Err(.Seal(error))
+                }
+            }
+        }
+        Verify(self.Header, master) else error {
+            return .Err(.File(error))
+        }
+        .Ok(master)
+    }
+
+    // Sets a new PIN with the recovery code.
+    fn Recover(&self, &tpm TPM, code String, pin String) Result<void, KeyError> {
+        if text.ByteLen(pin) < MinPIN() return .Err(.ShortPIN)
+        const master = self.recoveryMaster(code) else error {
+            return .Err(error)
+        }
+        self.setPIN(&tpm, master, pin)
+    }
+
+    fn dropOtherSlots(&self, &tpm TPM) void {
+        var here = ""
+        match tpm.Fingerprint() {
+            Ok(found): {
+                here = found
+            }
+            Err(error): {}
+        }
+        var index = 0
+        while index < self.Header.Slots.Len() {
+            if self.Header.Slots.PC.At(index) != here {
+                self.Header.Slots.Public.Set(index, "-")
+                self.Header.Slots.Private.Set(index, "-")
+            }
+            index += 1
+        }
+    }
+
+    fn dropFactors(&self, &tpm TPM) void {
+        self.Header.Factors = noFactors()
+        self.Header.FactorSalt = "-"
+        self.Header.FactorKey = "-"
+        self.Header.Format = FormatBase()
+        self.dropOtherSlots(&tpm)
+    }
+
+    // Registers a security key with the Key and returns its credential ID.
+    // The first one makes the Key need a security key from then on.
+    fn AddFactor(
+        &self,
+        &tpm TPM,
+        &keys SecurityKeys,
+        pin String,
+        name String,
+        devicePIN String
+    ) Result<own bytes.Bytes, KeyError> {
+        const size = text.ByteLen(name)
+        if size == 0 || size > MaxNameLen() return .Err(.NameNeeded)
+        if self.Header.Factors.Len() >= MaxFactors() {
+            return .Err(.TooManyFactors)
+        }
+        const master = self.unlockGuest(&keys, pin) else error {
+            return .Err(error)
+        }
+        const strong = self.Header.Strong()
+        var factor = empty()
+        var salt = empty()
+        if strong {
+            const known = self.factorOf(master) else error {
+                return .Err(error)
+            }
+            factor = known
+            salt = blobBytes(self.Header.FactorSalt)
+        } else {
+            const made = Random(32) else error {
+                return .Err(.Seal(error))
+            }
+            factor = made
+            const fresh = Random(32) else error {
+                return .Err(.Seal(error))
+            }
+            salt = fresh
+        }
+        const known = texts.Join(self.Header.Factors.ID, " ")
+        const id = keys.Register(RelyingParty(), devicePIN, known) else error {
+            if holdsExcluded(error) {
+                return .Err(.FactorExists)
+            }
+            return .Err(error)
+        }
+        const idHex = texts.Hex(id)
+        if self.Header.Factors.Find(idHex) >= 0 return .Err(.FactorExists)
+        const answer = keys.Secret(RelyingParty(), idHex, salt) else error {
+            return .Err(error)
+        }
+        const wrapped = Wrap(factor, answer.Output) else error {
+            return .Err(.Seal(error))
+        }
+        if strong {
+            self.Header.Factors.Add(idHex, name, texts.Hex(wrapped), NowText())
+            self.save(master) else error {
+                return .Err(error)
+            }
+            return .Ok(id)
+        }
+        const factorKey = Wrap(factor, master) else error {
+            return .Err(.Seal(error))
+        }
+        var factors = noFactors()
+        factors.Add(idHex, name, texts.Hex(wrapped), NowText())
+        self.Header.Factors = factors
+        self.Header.FactorSalt = texts.Hex(salt)
+        self.Header.FactorKey = texts.Hex(factorKey)
+        self.Header.Format = FormatStrong()
+        self.dropOtherSlots(&tpm)
+        self.setPIN(&tpm, master, pin) else error {
+            return .Err(error)
+        }
+        .Ok(id)
+    }
+
+    // Removes a security key; removing the last makes the PIN enough again.
+    fn RemoveFactor(
+        &self,
+        &tpm TPM,
+        &keys SecurityKeys,
+        pin String,
+        id bytes.Bytes
+    ) Result<void, KeyError> {
+        const master = self.unlockGuest(&keys, pin) else error {
+            return .Err(error)
+        }
+        const at = self.Header.Factors.Find(texts.Hex(id))
+        if at < 0 return .Err(.NoFactor)
+        self.Header.Factors.RemoveAt(at)
+        if self.Header.Strong() return self.save(master)
+        self.dropFactors(&tpm)
+        self.setPIN(&tpm, master, pin)
+    }
+
+    // Sets a new PIN with the recovery code and drops every security key.
+    fn RecoverWithoutFactors(
+        &self,
+        &tpm TPM,
+        code String,
+        pin String
+    ) Result<void, KeyError> {
+        if text.ByteLen(pin) < MinPIN() return .Err(.ShortPIN)
+        const master = self.recoveryMaster(code) else error {
+            return .Err(error)
+        }
+        if self.Header.Strong() {
+            self.dropFactors(&tpm)
+        }
+        self.setPIN(&tpm, master, pin)
+    }
+}

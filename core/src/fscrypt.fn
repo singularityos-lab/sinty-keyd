@@ -1,0 +1,63 @@
+package sinty.key
+
+import linux
+import std.bytes
+import texts
+
+fn opensForReading(directory String) Result<void, String> {
+    const descriptor = linux.OpenToRead(directory) else error {
+        return .Err(PathFailure("open", directory, error))
+    }
+    linux.CloseDescriptor(descriptor)
+    .Ok
+}
+
+// Adds a 64-byte fscrypt key to the file system of a directory and
+// returns its identifier in hexadecimal, failing as the Go original does.
+fn AddFscryptKey(directory String, raw bytes.Bytes) Result<String, String> {
+    if byteCount(raw) != 64 return .Err("fscrypt keys are 64 bytes")
+    opensForReading(directory) else reason {
+        return .Err(reason)
+    }
+    const identifier = linux.AddEncryptionKey(directory, raw) else code {
+        return .Err(linux.ErrorText(code))
+    }
+    .Ok(texts.Hex(identifier))
+}
+
+fn identifierOf(id String) Result<own bytes.Bytes, String> {
+    const raw = texts.FromHex(id) else {
+        return .Err("bad key identifier")
+    }
+    if byteCount(raw) != 16 return .Err("bad key identifier")
+    .Ok(raw)
+}
+
+// Removes an fscrypt key by its identifier in hexadecimal.
+fn RemoveFscryptKey(directory String, id String) Result<void, String> {
+    const identifier = identifierOf(id) else reason {
+        return .Err(reason)
+    }
+    opensForReading(directory) else reason {
+        return .Err(reason)
+    }
+    linux.RemoveEncryptionKey(directory, identifier) else code {
+        return .Err(linux.ErrorText(code))
+    }
+    .Ok
+}
+
+// Sets the encryption policy of an empty directory to the key with an
+// identifier in hexadecimal.
+fn SetFscryptPolicy(directory String, id String) Result<void, String> {
+    const identifier = identifierOf(id) else reason {
+        return .Err(reason)
+    }
+    opensForReading(directory) else reason {
+        return .Err(reason)
+    }
+    linux.SetEncryptionPolicy(directory, identifier) else code {
+        return .Err(linux.ErrorText(code))
+    }
+    .Ok
+}

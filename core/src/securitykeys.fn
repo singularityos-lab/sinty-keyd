@@ -1,0 +1,356 @@
+package sinty.key
+
+import fido2
+import std.bytes
+import std.collections
+import std.text
+import texts
+
+// The security keys plugged into this computer, as the Key asks them for
+// a secret or a new credential.
+contract SecurityKeys {
+    // Asks every plugged key in turn for the hmac-secret of one of the
+    // credentials, given in hexadecimal between spaces, until one has it.
+    fn Secret(
+        &self,
+        party String,
+        ids String,
+        salt bytes.Bytes
+    ) Result<own fido2.Secret, KeyError>
+    // Asks every plugged key in turn to make a credential that is not one
+    // of `exclude`, given like the IDs to Secret, until one does, and
+    // returns its ID.
+    fn Register(
+        &self,
+        party String,
+        pin String,
+        exclude String
+    ) Result<own bytes.Bytes, KeyError>
+}
+
+fn nameOnKey() String {
+    "Sinty Key"
+}
+
+fn noCredential(error fido2.Error) bool {
+    match error {
+        NoCredential: true
+        _: false
+    }
+}
+
+fn excluded(error fido2.Error) bool {
+    match error {
+        Excluded: true
+        _: false
+    }
+}
+
+// Asks one transport for a secret.
+fn secretFrom(
+    &transport fido2.Transport,
+    party String,
+    ids String,
+    salt bytes.Bytes
+) Result<own fido2.Secret, fido2.Error> {
+    var client = fido2.NewClient()
+    client.Secret(&transport, party, texts.Fields(ids), salt)
+}
+
+// Asks one transport for a credential.
+fn registerOn(
+    &transport fido2.Transport,
+    party String,
+    pin String,
+    exclude String
+) Result<own bytes.Bytes, fido2.Error> {
+    var client = fido2.NewClient()
+    client.Register(&transport, party, nameOnKey(), pin, texts.Fields(exclude))
+}
+
+// The security keys on the hidraw devices of a system, opened afresh for
+// every request and closed after it.
+struct HIDKeys implements SecurityKeys {
+    // Names the root the system directories are found under, "" for /.
+    SysRoot String
+
+    fn opened(self) own collections.Queue<own fido2.HID> {
+        var out = collections.NewQueue<own fido2.HID>()
+        const found = fido2.Devices(self.SysRoot + "/sys")
+        var index = 0
+        while index < found.Len() {
+            match fido2.OpenHID(self.SysRoot + "/" + found.At(index)) {
+                Ok(device): out.Enqueue($device)
+                // A device that cannot be opened is skipped, as in Go.
+                Err(problem): {}
+            }
+            index += 1
+        }
+        out
+    }
+
+    // Tries the plugged keys in turn for a secret.
+    fn Secret(
+        &self,
+        party String,
+        ids String,
+        salt bytes.Bytes
+    ) Result<own fido2.Secret, KeyError> {
+        var devices = self.opened()
+        if devices.IsEmpty() return .Err(.FactorRequired)
+        var last = fido2.Error.NoCredential
+        while !devices.IsEmpty() {
+            var device = match devices.Dequeue() {
+                Some(next): next
+                None: {
+                    break
+                }
+            }
+            const answer = secretFrom(&device, party, ids, salt)
+            device.Close()
+            match answer {
+                Ok(secret): {
+                    closeAll(&devices)
+                    return .Ok(secret)
+                }
+                Err(problem): {
+                    if !noCredential(problem) {
+                        last = problem
+                    }
+                }
+            }
+        }
+        .Err(.Device(last))
+    }
+
+    // Tries the plugged keys in turn for a new credential.
+    fn Register(
+        &self,
+        party String,
+        pin String,
+        exclude String
+    ) Result<own bytes.Bytes, KeyError> {
+        var devices = self.opened()
+        if devices.IsEmpty() return .Err(.FactorRequired)
+        var last = fido2.Error.Excluded
+        while !devices.IsEmpty() {
+            var device = match devices.Dequeue() {
+                Some(next): next
+                None: {
+                    break
+                }
+            }
+            const answer = registerOn(&device, party, pin, exclude)
+            device.Close()
+            match answer {
+                Ok(id): {
+                    closeAll(&devices)
+                    return .Ok(id)
+                }
+                Err(problem): {
+                    if !excluded(problem) {
+                        last = problem
+                    }
+                }
+            }
+        }
+        .Err(.Device(last))
+    }
+}
+
+fn closeAll(&devices collections.Queue<own fido2.HID>) void {
+    while !devices.IsEmpty() {
+        match devices.Dequeue() {
+            Some(next): {
+                var device = next
+                device.Close()
+            }
+            None: {
+                return
+            }
+        }
+    }
+}
+
+// Makes the security keys of a system's hidraw devices.
+fn NewHIDKeys(sysRoot String) HIDKeys {
+    HIDKeys { SysRoot = text.Copy(sysRoot) }
+}
+
+// Security keys made of software, for tests: a set of named keys of which
+// some, in a given order, count as plugged in.
+struct SoftKeys implements SecurityKeys {
+    keys own collections.Queue<own fido2.Soft>
+    names texts.List
+    plugged texts.List
+
+    // Makes a new key with a name, not plugged in.
+    fn Add(&self, name String) Result<void, KeyError> {
+        const made = fido2.NewSoft() else problem {
+            return .Err(.Device(problem))
+        }
+        self.keys.Enqueue($made)
+        self.names.Append(text.Copy(name))
+        .Ok
+    }
+
+    // Plugs in the named keys, in this order, and unplugs the rest.
+    fn Plug(&self, names texts.List) void {
+        self.plugged = texts.NewList()
+        var index = 0
+        while index < names.Len() {
+            self.plugged.Append(text.Copy(names.At(index)))
+            index += 1
+        }
+    }
+
+    // Makes a key refuse every touch, or take them again.
+    fn SetDeny(&self, name String, deny bool) void {
+        const at = self.names.Find(name)
+        if at < 0 return
+        self.skip(at)
+        match self.keys.Dequeue() {
+            Some(next): {
+                var key = next
+                key.Deny = deny
+                self.keys.Enqueue($key)
+            }
+            None: {}
+        }
+        self.skip(self.names.Len() - at - 1)
+    }
+
+    // Gives a key a PIN of its own.
+    fn SetPIN(&self, name String, pin String) void {
+        const at = self.names.Find(name)
+        if at < 0 return
+        self.skip(at)
+        match self.keys.Dequeue() {
+            Some(next): {
+                var key = next
+                key.PIN = text.Copy(pin)
+                self.keys.Enqueue($key)
+            }
+            None: {}
+        }
+        self.skip(self.names.Len() - at - 1)
+    }
+
+    fn skip(&self, count i32) void {
+        var index = 0
+        while index < count {
+            match self.keys.Dequeue() {
+                Some(next): self.keys.Enqueue($next)
+                None: {
+                    return
+                }
+            }
+            index += 1
+        }
+    }
+
+    fn secretOf(
+        &self,
+        name String,
+        party String,
+        ids String,
+        salt bytes.Bytes
+    ) Result<own fido2.Secret, fido2.Error> {
+        const at = self.names.Find(name)
+        if at < 0 return .Err(.NoCredential)
+        self.skip(at)
+        var key = match self.keys.Dequeue() {
+            Some(next): next
+            None: {
+                return .Err(.NoCredential)
+            }
+        }
+        const answer = secretFrom(&key, party, ids, salt)
+        self.keys.Enqueue($key)
+        self.skip(self.names.Len() - at - 1)
+        answer
+    }
+
+    fn registerWith(
+        &self,
+        name String,
+        party String,
+        pin String,
+        exclude String
+    ) Result<own bytes.Bytes, fido2.Error> {
+        const at = self.names.Find(name)
+        if at < 0 return .Err(.Excluded)
+        self.skip(at)
+        var key = match self.keys.Dequeue() {
+            Some(next): next
+            None: {
+                return .Err(.Excluded)
+            }
+        }
+        const answer = registerOn(&key, party, pin, exclude)
+        self.keys.Enqueue($key)
+        self.skip(self.names.Len() - at - 1)
+        answer
+    }
+
+    // Tries the plugged keys in turn for a secret.
+    fn Secret(
+        &self,
+        party String,
+        ids String,
+        salt bytes.Bytes
+    ) Result<own fido2.Secret, KeyError> {
+        if self.plugged.Len() == 0 return .Err(.FactorRequired)
+        var last = fido2.Error.NoCredential
+        var index = 0
+        while index < self.plugged.Len() {
+            match self.secretOf(self.plugged.At(index), party, ids, salt) {
+                Ok(secret): {
+                    return .Ok(secret)
+                }
+                Err(problem): {
+                    if !noCredential(problem) {
+                        last = problem
+                    }
+                }
+            }
+            index += 1
+        }
+        .Err(.Device(last))
+    }
+
+    // Tries the plugged keys in turn for a new credential.
+    fn Register(
+        &self,
+        party String,
+        pin String,
+        exclude String
+    ) Result<own bytes.Bytes, KeyError> {
+        if self.plugged.Len() == 0 return .Err(.FactorRequired)
+        var last = fido2.Error.Excluded
+        var index = 0
+        while index < self.plugged.Len() {
+            match self.registerWith(self.plugged.At(index), party, pin, exclude) {
+                Ok(id): {
+                    return .Ok(id)
+                }
+                Err(problem): {
+                    if !excluded(problem) {
+                        last = problem
+                    }
+                }
+            }
+            index += 1
+        }
+        .Err(.Device(last))
+    }
+}
+
+// Makes an empty set of software security keys.
+fn NewSoftKeys() own SoftKeys {
+    own SoftKeys {
+        keys = collections.NewQueue<own fido2.Soft>()
+        names = texts.NewList()
+        plugged = texts.NewList()
+    }
+}

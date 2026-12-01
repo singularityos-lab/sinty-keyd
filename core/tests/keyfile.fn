@@ -1,0 +1,197 @@
+package sinty.key
+
+import linux
+import std.bytes
+import std.format
+import texts
+
+fn master() own bytes.Bytes {
+    const made = texts.FromHex(
+        "4242424242424242424242424242424242424242424242424242424242424242"
+    ) else {
+        return bytes.FromText("")
+    }
+    made
+}
+
+fn fileText(path String) String {
+    const data = linux.ReadRange(path, 0, 1048576) else {
+        return ""
+    }
+    texts.Lossy(data)
+}
+
+fn hexText(value String) String {
+    texts.Hex(bytes.FromText(value))
+}
+
+fn written(name String, mac String) String {
+    const root = "testdata/go/" + name
+    const data = linux.ReadRange(KeyPath(root), 0, 1048576) else {
+        return "unreadable"
+    }
+    const header = ParseHeader(data) else error {
+        return "parse " + DescribeFile(error)
+    }
+    match Verify(header, master()) {
+        Ok: {}
+        Err(error): {
+            return "verify " + DescribeFile(error)
+        }
+    }
+    if header.MAC != mac return "mac " + header.MAC
+    const out = "testdata/out-" + name
+    match WriteHeader(out, header) {
+        Ok: {}
+        Err(error): {
+            return "write " + DescribeFile(error)
+        }
+    }
+    if fileText(KeyPath(out)) != fileText(KeyPath(root)) return "bytes differ"
+    "ok"
+}
+
+fn readLine(index i32) String {
+    const root = "testdata/go/in" + format.I32(index)
+    const header = ReadHeader(root) else error {
+        return "read in" + format.I32(index) + " error " +
+            hexText(DescribeFile(error))
+    }
+    const body = headerWriter(header, true).Indented("", "  ") else problem {
+        return "marshal " + problem
+    }
+    var signed = header
+    match Sign(&signed, master()) {
+        Ok: {}
+        Err(error): {
+            return "sign " + DescribeFile(error)
+        }
+    }
+    "read in" + format.I32(index) + " ok " + hexText(body) + " " + signed.MAC
+}
+
+test "key files match the ones Go writes, byte for byte" {
+    const lines = texts.Lines(fileText("testdata/go/go.txt"))
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        const parts = texts.Split(line, 32)
+        if parts.At(0) == "written" {
+            expect(written(parts.At(1), parts.At(3)) == "ok")
+        }
+        index += 1
+    }
+    expect(index > 4)
+}
+
+test "headers read as Go reads them" {
+    const lines = texts.Lines(fileText("testdata/go/go.txt"))
+    var index = 0
+    var read = 0
+    var wrong = ""
+    while index < lines.Len() {
+        const line = lines.At(index)
+        if texts.Slice(line, 0, 7) == "read in" {
+            const mine = readLine(read)
+            if mine != line {
+                wrong += mine + "\n" + line + "\n"
+            }
+            read += 1
+        }
+        index += 1
+    }
+    if wrong != "" {
+        match WriteReplacing("testdata", ".wrong-", "testdata/out-wrong", wrong) {
+            Ok: {}
+            Err(reason): {}
+        }
+    }
+    expect(wrong == "")
+    expect(read == 16)
+    const missing = ReadHeader("testdata/go/missing") else error {
+        expect(DescribeFile(error) == "not a Sinty Key")
+        return
+    }
+    expect(false)
+}
+
+test "recovery codes are written and typed as Go does" {
+    const lines = texts.Lines(fileText("testdata/go/go.txt"))
+    var index = 0
+    var seen = 0
+    while index < lines.Len() {
+        const parts = texts.Split(lines.At(index), 32)
+        if parts.At(0) == "normalize" {
+            const typed = NormalizeCode("ab cd-ef ghij-klmno pqéz")
+            expect(texts.Hex(typed) == parts.At(1))
+            seen += 1
+        }
+        if parts.At(0) == "crockford" {
+            const raw = texts.FromHex(
+                "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5"
+            ) else {
+                expect(false)
+                return
+            }
+            expect(CodeOf(raw) == parts.At(1))
+            seen += 1
+        }
+        index += 1
+    }
+    expect(seen == 2)
+}
+
+test "a wrapped key opens only with its secret" {
+    const key = master()
+    const blob = Wrap(key, bytes.FromText("1234")) else {
+        expect(false)
+        return
+    }
+    expect(byteCount(blob) == 88)
+    const opened = Unwrap(blob, bytes.FromText("1234")) else {
+        expect(false)
+        return
+    }
+    expect(texts.Hex(opened) == texts.Hex(key))
+    match Unwrap(blob, bytes.FromText("4321")) {
+        Ok(wrong): expect(false)
+        Err(error): expect(DescribeSeal(error) == "wrong secret")
+    }
+}
+
+test "a Key made by Go opens here and one made here opens in Go" {
+    const lines = texts.Lines(fileText("testdata/go/go.txt"))
+    var index = 0
+    var seen = false
+    while index < lines.Len() {
+        const parts = texts.Split(lines.At(index), 32)
+        index += 1
+        if parts.At(0) != "created" continue
+        seen = true
+        var none = NewNoTPM()
+        var keys = NewSoftKeys()
+        var made = reopen("testdata/go/created")
+        const opened = made.Unlock(&none, &keys, "482915") else error {
+            panic(Describe(error))
+        }
+        expect(texts.Hex(opened.Master) == parts.At(2))
+        expect(texts.Hex(DataKey(opened.Master)) == parts.At(3))
+        const copied = copyKey("testdata/go/created", "go-recover")
+        var lost = reopen(copied)
+        expect(says(lost.Recover(&none, parts.At(1), "246810"), ""))
+        var recovered = reopen(copied)
+        expect(masterOf(recovered.Unlock(&none, &keys, "246810")) == parts.At(2))
+    }
+    expect(seen)
+    const root = freshRoot("made-here")
+    const created = Create(root, "482915") else error {
+        panic(Describe(error))
+    }
+    var none = NewNoTPM()
+    var keys = NewSoftKeys()
+    var key = reopen(root)
+    const master = masterOf(key.Unlock(&none, &keys, "482915"))
+    WriteFileMode("testdata/out-made-here.txt", bytes.FromText(master), 420) else reason {
+        panic(reason)
+    }
+}

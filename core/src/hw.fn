@@ -1,0 +1,106 @@
+package sinty.key
+
+import linux
+import std.fs
+import std.text
+import texts
+
+// Joins two path parts as Go's filepath.Join does.
+fn joinPath(left String, right String) String {
+    var parts = texts.NewList()
+    parts.Append(text.Copy(left))
+    parts.Append(text.Copy(right))
+    texts.JoinPath(parts)
+}
+
+fn readTrimmed(path String) Option<String> {
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else {
+        return .None
+    }
+    .Some(texts.TrimSpace(texts.Lossy(data)))
+}
+
+fn vendorFamily(vendor String) String {
+    if vendor == "0x10de" return "nvidia"
+    if vendor == "0x1002" return "amd"
+    if vendor == "0x8086" return "intel"
+    ""
+}
+
+// Names the family of the graphics hardware, for firmware the Key keeps
+// per computer: nvidia, amd or intel in that order of preference among
+// the display controllers, generic when there is none of them.
+fn FirmwareFamily(root String) String {
+    const directory = joinPath(root, "sys/bus/pci/devices")
+    var found = texts.NewList()
+    match fs.OpenDir(directory) {
+        Ok(opened): {
+            var reader = opened
+            while true {
+                const next = reader.Next() else {
+                    break
+                }
+                const name = match next {
+                    Some(entry): entry
+                    None: {
+                        break
+                    }
+                }
+                const device = directory + "/" + name
+                const class = match readTrimmed(device + "/class") {
+                    Some(read): read
+                    None: {
+                        continue
+                    }
+                }
+                if texts.Slice(class, 0, 4) != "0x03" continue
+                match readTrimmed(device + "/vendor") {
+                    Some(vendor): {
+                        const family = vendorFamily(vendor)
+                        if family != "" {
+                            found.Append($family)
+                        }
+                    }
+                    None: {}
+                }
+            }
+            match reader.Close() {
+                Ok(closed): {}
+                // A directory listing that would not close changes nothing.
+                Err(problem): {}
+            }
+        }
+        Err(problem): {}
+    }
+    if found.Find("nvidia") >= 0 return "nvidia"
+    if found.Find("amd") >= 0 return "amd"
+    if found.Find("intel") >= 0 return "intel"
+    "generic"
+}
+
+// Names this computer: its DMI product or board name unless it is a
+// placeholder, its host name otherwise, Computer when there is neither.
+fn ComputerName(root String) String {
+    var files = texts.NewList()
+    files.Append("product_name")
+    files.Append("board_name")
+    var index = 0
+    while index < files.Len() {
+        const path = joinPath(root, "sys/class/dmi/id/" + files.At(index))
+        index += 1
+        match readTrimmed(path) {
+            Some(name): {
+                const placeholder = text.Contains(texts.Lower(name), "to be filled")
+                if name != "" && !placeholder return name
+            }
+            None: {}
+        }
+    }
+    match readTrimmed(joinPath(root, "etc/hostname")) {
+        Some(name): {
+            if name != "" return name
+        }
+        None: {}
+    }
+    "Computer"
+}

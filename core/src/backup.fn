@@ -1,0 +1,901 @@
+package sinty.key
+
+import crypto
+import gojson
+import linux
+import std.bytes
+import std.text
+import tar
+import texts
+
+fn backupMagic() String {
+    "SINTYKEYBACKUP1\n"
+}
+
+fn chunkSize() u64 {
+    65536
+}
+
+// Tells why a backup could not be written, opened or restored.
+enum BackupError {
+    // The file is not a Sinty Key backup.
+    NotBackup
+    // The recovery code does not open the backup.
+    WrongCode
+    // The backup was damaged or changed, and how when it is known.
+    Damaged(detail String)
+    // Anything else, in the words of the Go original.
+    Failed(reason String)
+}
+
+// Says what went wrong, as the Go original says it.
+fn DescribeBackup(error BackupError) String {
+    match error {
+        NotBackup: "not a Sinty Key backup"
+        WrongCode: "wrong recovery code"
+        Damaged(detail): "the backup is damaged or was changed" + detail
+        Failed(reason): text.Copy(reason)
+    }
+}
+
+fn streamKey(master bytes.Bytes, salt bytes.Bytes) Result<own bytes.Bytes, String> {
+    const info = bytes.FromText("sinty-key backup v1")
+    const key = crypto.Hkdf(master, salt, info, 32) else {
+        return .Err("crypto failure")
+    }
+    .Ok(key)
+}
+
+fn newBuilder(limit u64) own bytes.Builder {
+    const builder = bytes.NewBuilder(limit) else {
+        panic("sinty-key: cannot allocate a buffer")
+    }
+    builder
+}
+
+fn finished(&builder bytes.Builder) own bytes.Bytes {
+    const done = builder.Finish() else {
+        panic("sinty-key: cannot finish a buffer")
+    }
+    done
+}
+
+fn chunkNonce(count u64) own bytes.Bytes {
+    var out = newBuilder(24)
+    var index u64 = 0
+    while index < 24 {
+        var code u64 = 0
+        if index >= 16 {
+            code = (count >> ((23 - index) * 8)) & 255
+        }
+        out.WriteByte(code) else {
+            panic("sinty-key: cannot build a nonce")
+        }
+        index += 1
+    }
+    finished(&out)
+}
+
+fn withByte(data bytes.Bytes, last u64) own bytes.Bytes {
+    var out = newBuilder(byteCount(data) + 1)
+    out.Write(data) else {
+        panic("sinty-key: cannot build a buffer")
+    }
+    out.WriteByte(last) else {
+        panic("sinty-key: cannot build a buffer")
+    }
+    finished(&out)
+}
+
+fn bigEndian(value u64, width u64) own bytes.Bytes {
+    var out = newBuilder(width)
+    var index u64 = 0
+    while index < width {
+        const shift = (width - 1 - index) * 8
+        out.WriteByte((value >> shift) & 255) else {
+            panic("sinty-key: cannot build a buffer")
+        }
+        index += 1
+    }
+    finished(&out)
+}
+
+fn numberAt(data bytes.Bytes, start u64, width u64) u64 {
+    var out u64 = 0
+    var index u64 = 0
+    while index < width {
+        const code = data.At(start + index) else {
+            return out
+        }
+        out = (out << 8) | code
+        index += 1
+    }
+    out
+}
+
+// Seals what is written to a backup in chunks of 64 KiB with
+// XChaCha20-Poly1305, each with its number in the nonce and the digest
+// of the metadata and a last-chunk flag as additional data.
+struct sealer {
+    descriptor i32
+    key own bytes.Bytes
+    extra own bytes.Bytes
+    count u64
+    pending own bytes.Builder
+    size u64
+
+    fn emit(&self, final bool) Result<void, String> {
+        var flag u64 = 0
+        if final {
+            flag = 1
+        }
+        const plain = finished(&self.pending)
+        self.pending = newBuilder(chunkSize())
+        self.size = 0
+        const nonce = chunkNonce(self.count)
+        self.count += 1
+        const extra = withByte(self.extra, flag)
+        const sealed = crypto.SealX(self.key, nonce, plain, extra) else {
+            return .Err("crypto failure")
+        }
+        const length = bigEndian(byteCount(sealed), 4)
+        const head = withByte(length, flag)
+        writeAll(self.descriptor, "backup", head) else reason {
+            return .Err(reason)
+        }
+        writeAll(self.descriptor, "backup", sealed)
+    }
+
+    fn put(&self, data bytes.Bytes) Result<void, String> {
+        const total = byteCount(data)
+        var done u64 = 0
+        while done < total {
+            var take = chunkSize() - self.size
+            if take > total - done {
+                take = total - done
+            }
+            const part = data.Slice(done, done + take) else {
+                return .Err("sinty-key: cannot cut a buffer")
+            }
+            self.pending.Write(part) else {
+                return .Err("sinty-key: cannot grow a buffer")
+            }
+            self.size += take
+            done += take
+            if self.size == chunkSize() {
+                self.emit(false) else reason {
+                    return .Err(reason)
+                }
+            }
+        }
+        .Ok
+    }
+}
+
+fn nowSeconds() i64 {
+    const seconds = linux.ClockMicroseconds() / 1000000
+    const signed = i64.From(seconds) else {
+        return 0
+    }
+    signed
+}
+
+fn metaText(id String, recovery String, salt bytes.Bytes) String {
+    var writer = gojson.NewWriter()
+    writer.Open()
+    writer.Key("id")
+    writer.Text(id)
+    writer.Key("created")
+    writer.Time(gojson.UnixTime(nowSeconds(), 0))
+    writer.Key("recovery")
+    if recovery == "-" {
+        writer.Null()
+    } else {
+        writer.Bytes(blobBytes(recovery))
+    }
+    writer.Key("salt")
+    writer.Bytes(salt)
+    writer.Close()
+    const written = writer.Compact() else {
+        return ""
+    }
+    written
+}
+
+// Walks a directory as Go's filepath.WalkDir does, in lexical order
+// without following links, and writes every directory, regular file and
+// symbolic link into an archive.
+struct archiver {
+    root linux.Root
+    base String
+    writer tar.Writer
+    out own sealer
+
+    fn full(self, name String) String {
+        joinTwo(self.base, name)
+    }
+
+    fn emit(&self, data bytes.Bytes) Result<void, String> {
+        self.out.put(data)
+    }
+
+    fn entry(&self, name String) Result<void, String> {
+        const facts = self.root.Status(name) else error {
+            return .Err(PathFailure("lstat", self.full(name), error))
+        }
+        var header = tar.Empty()
+        header.Name = text.Copy(name)
+        header.Mode = i64.From(facts.Mode & 4095)
+        header.ModifiedSeconds = facts.ModifiedSeconds
+        header.ModifiedNanoseconds = facts.ModifiedNanoseconds
+        if facts.IsLink() {
+            const target = self.root.ReadLink(name) else error {
+                return .Err(PathFailure("readlink", self.full(name), error))
+            }
+            header.Kind = tar.SymbolicLinkKind()
+            header.Linkname = target
+            return self.header(header)
+        }
+        if facts.IsDirectory() {
+            header.Kind = tar.DirectoryKind()
+            self.header(header) else reason {
+                return .Err(reason)
+            }
+            return self.directory(name)
+        }
+        if !facts.IsRegular() return .Ok
+        header.Kind = tar.RegularKind()
+        const size = i64.From(facts.Size) else {
+            return .Err("archive/tar: header field too long")
+        }
+        header.Size = size
+        self.header(header) else reason {
+            return .Err(reason)
+        }
+        self.content(name)
+    }
+
+    fn header(&self, header tar.Header) Result<void, String> {
+        const encoded = self.writer.Next(header) else error {
+            return .Err(tar.Describe(error))
+        }
+        self.emit(encoded)
+    }
+
+    fn content(&self, name String) Result<void, String> {
+        const descriptor = self.root.Open(name, linux.ReadOnlyFlag(), 0) else error {
+            return .Err(PathFailure("open", self.full(name), error))
+        }
+        const result = self.copyFrom(descriptor, name)
+        linux.CloseDescriptor(descriptor)
+        result
+    }
+
+    fn copyFrom(&self, descriptor i32, name String) Result<void, String> {
+        while true {
+            const part = linux.ReadSome(descriptor, 32768) else error {
+                return .Err(PathFailure("read", self.full(name), error))
+            }
+            const length = byteCount(part)
+            if length == 0 break
+            self.writer.Accept(length) else error {
+                return .Err(tar.Describe(error))
+            }
+            self.emit(part) else reason {
+                return .Err(reason)
+            }
+        }
+        .Ok
+    }
+
+    fn directory(&self, name String) Result<void, String> {
+        const listed = self.root.List(name) else error {
+            return .Err(PathFailure("open", self.full(name), error))
+        }
+        const names = texts.Split(listed, 0)
+        var index = 0
+        while index < names.Len() {
+            const child = names.At(index)
+            index += 1
+            if child == "" continue
+            var path = text.Copy(child)
+            if name != "." {
+                path = name + "/" + child
+            }
+            self.entry(path) else reason {
+                return .Err(reason)
+            }
+        }
+        .Ok
+    }
+}
+
+fn joinTwo(first String, second String) String {
+    var parts = texts.NewList()
+    parts.Append(text.Copy(first))
+    parts.Append(text.Copy(second))
+    texts.JoinPath(parts)
+}
+
+// Writes a backup of a directory to a descriptor: the magic, the
+// metadata with the recovery-wrapped master key, then the directory as a
+// tar archive sealed in chunks with a key derived from the master key.
+fn WriteBackup(
+    descriptor i32,
+    id String,
+    recovery String,
+    master bytes.Bytes,
+    directory String
+) Result<void, String> {
+    const salt = Random(32) else error {
+        return .Err(DescribeSeal(error))
+    }
+    const meta = metaText(id, recovery, salt)
+    const key = streamKey(master, salt) else reason {
+        return .Err(reason)
+    }
+    const raw = bytes.FromText(meta)
+    var head = newBuilder(text.ByteLen(meta) + 20)
+    head.Write(bytes.FromText(backupMagic())) else {
+        return .Err("sinty-key: cannot build a buffer")
+    }
+    head.Write(bigEndian(text.ByteLen(meta), 4)) else {
+        return .Err("sinty-key: cannot build a buffer")
+    }
+    head.Write(raw) else {
+        return .Err("sinty-key: cannot build a buffer")
+    }
+    writeAll(descriptor, "backup", finished(&head)) else reason {
+        return .Err(reason)
+    }
+    const digest = sha256Of(raw)
+    const out = own sealer {
+        descriptor = descriptor
+        key = key
+        extra = digest
+        count = 0
+        pending = newBuilder(chunkSize())
+        size = 0
+    }
+    archiveInto($out, directory)
+}
+
+fn archiveInto($out own sealer, directory String) Result<void, String> {
+    const facts = linux.LinkStatus(directory) else error {
+        return .Err(PathFailure("lstat", directory, error))
+    }
+    var work = own archiver {
+        root = linux.Root { Descriptor = 0 - 1 }
+        base = text.Copy(directory)
+        writer = tar.NewWriter()
+        out = out
+    }
+    if (facts.Mode & 61440) == 16384 {
+        const root = linux.OpenRoot(directory) else error {
+            return .Err(PathFailure("open", directory, error))
+        }
+        work.root = root
+        const walked = work.directory(".")
+        root.Close()
+        walked else reason {
+            return .Err(reason)
+        }
+    }
+    const end = work.writer.Close() else error {
+        return .Err(tar.Describe(error))
+    }
+    work.emit(end) else reason {
+        return .Err(reason)
+    }
+    work.out.emit(true)
+}
+
+// Reads exactly count bytes from a descriptor, or fewer at its end.
+fn readExactly(descriptor i32, count u64) Result<own bytes.Bytes, String> {
+    var out = newBuilder(count)
+    var have u64 = 0
+    while have < count {
+        const part = linux.ReadSome(descriptor, count - have) else error {
+            return .Err(PathFailure("read", "backup", error))
+        }
+        const length = byteCount(part)
+        if length == 0 break
+        out.Write(part) else {
+            return .Err("sinty-key: cannot grow a buffer")
+        }
+        have += length
+    }
+    .Ok(finished(&out))
+}
+
+// What the metadata of a backup says.
+struct BackupMeta {
+    // Identifies the key the backup was made with.
+    ID String
+    // Tells when it was made, as RFC 3339 text.
+    Created String
+    // Holds the master key wrapped with the recovery code, as hex, or
+    // "-" when it is missing.
+    Recovery String
+    // Holds the salt of the stream key, as hex.
+    Salt String
+    // Holds the SHA-256 digest of the metadata as it was read, as hex.
+    Digest String
+}
+
+fn metaTarget() gojson.Target {
+    gojson.Top("backup.Meta")
+}
+
+fn metaMember(
+    &decoder gojson.Decoder,
+    key String,
+    item gojson.Value,
+    &meta BackupMeta
+) Result<void, BackupError> {
+    if gojson.Named(key, "id") {
+        match decoder.Text(item, metaTarget()) {
+            Some(read): {
+                meta.ID = read
+            }
+            None: {}
+        }
+        return .Ok
+    }
+    if gojson.Named(key, "created") {
+        const read = decoder.Time(item) else {
+            return .Err(.NotBackup)
+        }
+        match read {
+            Some(moment): {
+                const written = gojson.FormatTime(moment) else {
+                    return .Err(.NotBackup)
+                }
+                meta.Created = written
+            }
+            None: {}
+        }
+        return .Ok
+    }
+    if gojson.Named(key, "recovery") {
+        meta.Recovery = metaBlob(&decoder, item, meta.Recovery)
+        return .Ok
+    }
+    if gojson.Named(key, "salt") {
+        meta.Salt = metaBlob(&decoder, item, meta.Salt)
+    }
+    .Ok
+}
+
+fn metaBlob(
+    &decoder gojson.Decoder,
+    item gojson.Value,
+    current String
+) String {
+    if decoder.IsNull(item) return "-"
+    match decoder.Bytes(item, metaTarget()) {
+        Some(data): texts.Hex(data)
+        None: text.Copy(current)
+    }
+}
+
+// Reads the magic and the metadata at the start of a backup, as the Go
+// original's ReadMeta does, and gives the metadata and its raw bytes.
+fn readMeta(descriptor i32) Result<BackupMeta, BackupError> {
+    const head = readExactly(descriptor, 20) else reason {
+        return .Err(.NotBackup)
+    }
+    if byteCount(head) != 20 return .Err(.NotBackup)
+    const magic = head.Slice(0, 16) else {
+        return .Err(.NotBackup)
+    }
+    const magicText = magic.Text() else {
+        return .Err(.NotBackup)
+    }
+    if magicText != backupMagic() return .Err(.NotBackup)
+    const size = numberAt(head, 16, 4)
+    if size == 0 || size > 65536 return .Err(.NotBackup)
+    const raw = readExactly(descriptor, size) else reason {
+        return .Err(.NotBackup)
+    }
+    if byteCount(raw) != size return .Err(.NotBackup)
+    parseMeta(raw)
+}
+
+fn parseMeta(raw bytes.Bytes) Result<BackupMeta, BackupError> {
+    const made = gojson.NewDecoder(raw) else {
+        return .Err(.NotBackup)
+    }
+    var decoder = made
+    var meta = BackupMeta {
+        ID = ""
+        Created = "0001-01-01T00:00:00Z"
+        Recovery = "-"
+        Salt = "-"
+        Digest = texts.Hex(sha256Of(raw))
+    }
+    const root = decoder.Root()
+    if !decoder.IsNull(root) {
+        match decoder.Object(root, metaTarget()) {
+            Some(found): {
+                var members = found
+                while members.Next(decoder) {
+                    metaMember(&decoder, members.Key, members.Value, &meta) else error {
+                        return .Err(error)
+                    }
+                }
+            }
+            None: {}
+        }
+    }
+    match decoder.Finish() {
+        Ok: {}
+        Err(problem): {
+            return .Err(.NotBackup)
+        }
+    }
+    if meta.Salt == "-" || meta.Salt == "" return .Err(.NotBackup)
+    .Ok(meta)
+}
+
+// Opens the sealed chunks of a backup one after the other and hands out
+// what they hold; anything wrong reads as damage.
+struct BackupStream implements tar.Source {
+    // Holds the descriptor the backup is read from.
+    Descriptor i32
+    // Holds the stream key.
+    Key own bytes.Bytes
+    // Holds the digest of the metadata.
+    Extra own bytes.Bytes
+    // Counts the chunks opened.
+    Count u64
+    // Holds what the last chunk held and was not handed out yet.
+    Pending own bytes.Bytes
+    // Counts the bytes of Pending handed out.
+    Offset u64
+    // Tells that the last chunk was opened.
+    Done bool
+
+    fn fill(&self) Result<void, String> {
+        const head = readExactly(self.Descriptor, 5) else reason {
+            return .Err("damaged")
+        }
+        if byteCount(head) != 5 return .Err("damaged")
+        const size = numberAt(head, 0, 4)
+        const flag = numberAt(head, 4, 1)
+        if size > chunkSize() + crypto.Overhead() || flag > 1 {
+            return .Err("damaged")
+        }
+        const sealed = readExactly(self.Descriptor, size) else reason {
+            return .Err("damaged")
+        }
+        if byteCount(sealed) != size return .Err("damaged")
+        const nonce = chunkNonce(self.Count)
+        self.Count += 1
+        const extra = withByte(self.Extra, flag)
+        const plain = crypto.OpenX(self.Key, nonce, sealed, extra) else {
+            return .Err("damaged")
+        }
+        self.Pending = plain
+        self.Offset = 0
+        self.Done = flag == 1
+        .Ok
+    }
+
+    // Hands out at most count bytes of what the chunks hold; nothing
+    // once the last chunk has been read.
+    fn Read(&self, count u64) Result<own bytes.Bytes, String> {
+        while self.Offset == byteCount(self.Pending) {
+            if self.Done return .Ok(bytes.FromText(""))
+            self.fill() else reason {
+                return .Err(reason)
+            }
+        }
+        var end = self.Offset + count
+        if end > byteCount(self.Pending) {
+            end = byteCount(self.Pending)
+        }
+        const part = self.Pending.Slice(self.Offset, end) else {
+            return .Err("damaged")
+        }
+        self.Offset = end
+        .Ok(part)
+    }
+}
+
+// An opened backup: its metadata, the master key the recovery code
+// unwrapped, and the stream of its content.
+struct OpenedBackup {
+    // Holds the metadata.
+    Meta BackupMeta
+    // Holds the master key of the key the backup was made with.
+    Master own bytes.Bytes
+    // Holds the content.
+    Stream own BackupStream
+}
+
+// Opens a backup read from a descriptor with a recovery code, as the Go
+// original's Open does.
+fn OpenBackup(descriptor i32, code String) Result<own OpenedBackup, BackupError> {
+    const meta = readMeta(descriptor) else error {
+        return .Err(error)
+    }
+    const master = Unwrap(blobBytes(meta.Recovery), NormalizeCode(code)) else error {
+        match error {
+            WrongSecret: {
+                return .Err(.WrongCode)
+            }
+            _: {
+                return .Err(.Failed(DescribeSeal(error)))
+            }
+        }
+    }
+    const key = streamKey(master, blobBytes(meta.Salt)) else reason {
+        return .Err(.Failed(reason))
+    }
+    const extra = texts.FromHex(meta.Digest) else {
+        return .Err(.NotBackup)
+    }
+    .Ok(own OpenedBackup {
+        Meta = meta
+        Master = master
+        Stream = own BackupStream {
+            Descriptor = descriptor
+            Key = key
+            Extra = extra
+            Count = 0
+            Pending = bytes.FromText("")
+            Offset = 0
+            Done = false
+        }
+    })
+}
+
+// Reports whether a slash-separated path stays inside the directory it
+// is relative to, as Go's filepath.IsLocal does on Unix.
+fn IsLocal(path String) bool {
+    if path == "" || texts.ByteAt(path, 0) == 47 return false
+    const parts = texts.Split(path, 47)
+    var dots = false
+    var index = 0
+    while index < parts.Len() {
+        if parts.Is(index, ".") || parts.Is(index, "..") {
+            dots = true
+            break
+        }
+        index += 1
+    }
+    var cleaned = text.Copy(path)
+    if dots {
+        cleaned = texts.CleanPath(path)
+    }
+    cleaned != ".." && texts.Slice(cleaned, 0, 3) != "../"
+}
+
+// Returns all but the last element of a path, cleaned, as Go's
+// filepath.Dir does.
+fn DirOf(path String) String {
+    var index = text.ByteLen(path)
+    while index > 0 && texts.ByteAt(path, index - 1) != 47 {
+        index -= 1
+    }
+    texts.CleanPath(texts.Slice(path, 0, index))
+}
+
+fn fromTar(error tar.Error) BackupError {
+    match error {
+        Source(reason): {
+            if reason == "damaged" return .Damaged("")
+            .Failed(text.Copy(reason))
+        }
+        _: .Failed(tar.Describe(error))
+    }
+}
+
+// Writes the entries of a backup beneath a directory. Every operation
+// stays beneath it: a name or a chain of links that would lead out of it
+// fails instead of writing elsewhere.
+struct extractor {
+    base String
+    root linux.Root
+    ready bool
+
+    fn full(self, name String) String {
+        joinTwo(self.base, name)
+    }
+
+    fn open(&self) Result<void, BackupError> {
+        if self.ready return .Ok
+        MakeAll(self.base, 448) else reason {
+            return .Err(.Failed(reason))
+        }
+        const root = linux.OpenRoot(self.base) else error {
+            return .Err(.Failed(PathFailure("open", self.base, error)))
+        }
+        self.root = root
+        self.ready = true
+        .Ok
+    }
+
+    fn isDirectory(self, name String) bool {
+        const flags = linux.ReadOnlyFlag() | linux.DirectoryFlag()
+        const descriptor = self.root.Open(name, flags, 0) else {
+            return false
+        }
+        linux.CloseDescriptor(descriptor)
+        true
+    }
+
+    // Makes a directory and the ones above it, as Go's os.MkdirAll does.
+    fn makeAll(&self, name String, mode u32) Result<void, BackupError> {
+        if name == "." || name == "" return .Ok
+        const flags = linux.ReadOnlyFlag() | linux.DirectoryFlag()
+        match self.root.Open(name, flags, 0) {
+            Ok(descriptor): {
+                linux.CloseDescriptor(descriptor)
+                return .Ok
+            }
+            Err(error): {
+                if linux.ErrorNumber(error) != 2 {
+                    return .Err(.Failed(PathFailure("mkdir", self.full(name), error)))
+                }
+            }
+        }
+        self.makeAll(DirOf(name), mode) else error {
+            return .Err(error)
+        }
+        match self.root.MakeDirectory(name, mode) {
+            Ok: .Ok
+            Err(error): {
+                if self.isDirectory(name) return .Ok
+                .Err(.Failed(PathFailure("mkdir", self.full(name), error)))
+            }
+        }
+    }
+
+    fn file(
+        &self,
+        &reader tar.Reader,
+        &stream BackupStream,
+        header tar.Header
+    ) Result<void, BackupError> {
+        const name = text.Copy(header.Name)
+        self.makeAll(DirOf(name), 448) else error {
+            return .Err(error)
+        }
+        const flags = linux.WriteOnlyFlag() | linux.CreateFlag() |
+            linux.ExclusiveFlag()
+        const mode = u32.From(header.Mode & 511) else {
+            return .Err(.Failed("bad mode"))
+        }
+        const descriptor = self.root.Open(name, flags, mode) else error {
+            return .Err(.Failed(PathFailure("open", self.full(name), error)))
+        }
+        const copied = copyEntry(&reader, &stream, descriptor, self.full(name))
+        linux.CloseDescriptor(descriptor)
+        copied else error {
+            return .Err(error)
+        }
+        match self.root.SetTimes(name, header.ModifiedSeconds, header.ModifiedNanoseconds) {
+            Ok: {}
+            // Go ignores a failed Chtimes here too.
+            Err(error): {}
+        }
+        .Ok
+    }
+
+    fn link(&self, header tar.Header) Result<void, BackupError> {
+        const name = text.Copy(header.Name)
+        const target = text.Copy(header.Linkname)
+        const absolute = texts.ByteAt(target, 0) == 47
+        if absolute || !IsLocal(joinTwo(DirOf(name), target)) {
+            return .Err(.Damaged(": link out of the backup " + texts.Quoted(name)))
+        }
+        self.makeAll(DirOf(name), 448) else error {
+            return .Err(error)
+        }
+        match self.root.SymbolicLink(target, name) {
+            Ok: .Ok
+            Err(error): .Err(.Failed(
+                    "symlink " + target + " " + self.full(name) + ": " +
+                    linux.ErrorText(linux.ErrorNumber(error))
+                ))
+        }
+    }
+}
+
+fn copyEntry(
+    &reader tar.Reader,
+    &stream BackupStream,
+    descriptor i32,
+    path String
+) Result<void, BackupError> {
+    while true {
+        const part = reader.Read(&stream, 32768) else error {
+            return .Err(fromTar(error))
+        }
+        if byteCount(part) == 0 break
+        writeAll(descriptor, path, part) else reason {
+            return .Err(.Failed(reason))
+        }
+    }
+    .Ok
+}
+
+fn drain(&stream BackupStream) Result<void, BackupError> {
+    while true {
+        const part = stream.Read(65536) else {
+            return .Err(.Damaged(""))
+        }
+        if byteCount(part) == 0 break
+    }
+    .Ok
+}
+
+// Writes the content of an opened backup beneath a directory, as the Go
+// original's Extract does.
+fn ExtractBackup(&stream BackupStream, directory String) Result<void, BackupError> {
+    var reader = tar.NewReader()
+    var work = extractor {
+        base = text.Copy(directory)
+        root = linux.Root { Descriptor = 0 - 1 }
+        ready = false
+    }
+    const result = extractAll(&reader, &stream, &work)
+    if work.ready {
+        work.root.Close()
+    }
+    result else error {
+        return .Err(error)
+    }
+    drain(&stream)
+}
+
+fn extractAll(
+    &reader tar.Reader,
+    &stream BackupStream,
+    &work extractor
+) Result<void, BackupError> {
+    while true {
+        const next = reader.Next(&stream) else error {
+            return .Err(fromTar(error))
+        }
+        var header = tar.Empty()
+        match next {
+            None: {
+                return .Ok
+            }
+            Some(found): {
+                header = found
+            }
+        }
+        const name = text.Copy(header.Name)
+        if !IsLocal(name) {
+            return .Err(.Damaged(": unsafe path " + texts.Quoted(name)))
+        }
+        work.open() else error {
+            return .Err(error)
+        }
+        if header.Kind == tar.DirectoryKind() {
+            const mode = u32.From((header.Mode & 511) | 448) else {
+                return .Err(.Failed("bad mode"))
+            }
+            work.makeAll(name, mode) else error {
+                return .Err(error)
+            }
+            continue
+        }
+        if header.Kind == tar.RegularKind() {
+            work.file(&reader, &stream, header) else error {
+                return .Err(error)
+            }
+            continue
+        }
+        if header.Kind == tar.SymbolicLinkKind() {
+            work.link(header) else error {
+                return .Err(error)
+            }
+        }
+    }
+    .Ok
+}

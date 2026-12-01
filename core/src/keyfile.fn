@@ -1,0 +1,853 @@
+package sinty.key
+
+import crypto
+import gojson
+import linux
+import std.bytes
+import std.format
+import std.text
+import texts
+
+// Holds the key file format with security keys.
+fn FormatStrong() i64 {
+    2
+}
+
+// Holds the key file format without security keys.
+fn FormatBase() i64 {
+    1
+}
+
+// Returns where the key file of a drive mounted at a root lives.
+fn KeyPath(root String) String {
+    root + "/.sinty-key/key.json"
+}
+
+// Tells why a key file could not be read or written.
+enum FileError {
+    // There is no key file, or it is not one.
+    NoKey
+    // The header does not match its key.
+    Tampered
+    // A newer system made the key.
+    Newer
+    // A file operation failed, worded as Go words it.
+    Failed(reason String)
+}
+
+// Says in words what went wrong, as the Go original says it.
+fn DescribeFile(error FileError) String {
+    match error {
+        NoKey: "not a Sinty Key"
+        Tampered: "key header does not match its key"
+        Newer: "key was made by a newer system"
+        Failed(reason): text.Copy(reason)
+    }
+}
+
+// Words a failed file operation the way Go's os package does.
+fn PathFailure(operation String, path String, error linux.Error) String {
+    operation + " " + path + ": " +
+        linux.ErrorText(linux.ErrorNumber(error))
+}
+
+// The computers a Key remembers, one entry per computer, kept as parallel
+// lists. Byte fields hold hexadecimal, or "-" for Go's nil; times hold the
+// RFC 3339 text Go writes for them.
+struct Slots {
+    // Tells that the list is Go's nil, written as null.
+    Null bool
+    // Lists the fingerprints of the computers.
+    PC texts.List
+    // Lists their names.
+    Name texts.List
+    // Lists the public parts of the sealed keys.
+    Public texts.List
+    // Lists the private parts of the sealed keys.
+    Private texts.List
+    // Lists the TPM counter indexes, in decimal.
+    Counter texts.List
+    // Lists the generations, in decimal.
+    Generation texts.List
+    // Lists the PIN epochs the sealed keys were made for, in decimal.
+    PINEpoch texts.List
+    // Lists the firmware families.
+    Firmware texts.List
+    // Lists when each computer last unlocked the Key.
+    LastUsed texts.List
+
+    // Counts the computers.
+    fn Len(self) i32 {
+        self.PC.Len()
+    }
+
+    // Finds a computer by fingerprint, or -1.
+    fn Find(self, pc String) i32 {
+        self.PC.Find(pc)
+    }
+
+    // Adds a computer at the end.
+    fn Add(
+        &self,
+        pc String,
+        name String,
+        counter u64,
+        firmware String
+    ) void {
+        self.Null = false
+        self.PC.Append(text.Copy(pc))
+        self.Name.Append(text.Copy(name))
+        self.Public.Append("-")
+        self.Private.Append("-")
+        self.Counter.Append(format.U64(counter))
+        self.Generation.Append("0")
+        self.PINEpoch.Append("0")
+        self.Firmware.Append(text.Copy(firmware))
+        self.LastUsed.Append("0001-01-01T00:00:00Z")
+    }
+
+    // Removes the computer at a position.
+    fn RemoveAt(&self, index i32) void {
+        self.PC = self.PC.WithoutAt(index)
+        self.Name = self.Name.WithoutAt(index)
+        self.Public = self.Public.WithoutAt(index)
+        self.Private = self.Private.WithoutAt(index)
+        self.Counter = self.Counter.WithoutAt(index)
+        self.Generation = self.Generation.WithoutAt(index)
+        self.PINEpoch = self.PINEpoch.WithoutAt(index)
+        self.Firmware = self.Firmware.WithoutAt(index)
+        self.LastUsed = self.LastUsed.WithoutAt(index)
+    }
+
+    // Returns the counter index of the computer at a position.
+    fn CounterAt(self, index i32) u64 {
+        numberOf(self.Counter.At(index))
+    }
+
+    // Returns the generation of the computer at a position.
+    fn GenerationAt(self, index i32) u64 {
+        numberOf(self.Generation.At(index))
+    }
+
+    // Returns the PIN epoch of the computer at a position.
+    fn EpochAt(self, index i32) u64 {
+        numberOf(self.PINEpoch.At(index))
+    }
+}
+
+// The security keys of a Key, kept as parallel lists like Slots.
+struct Factors {
+    // Lists the credential IDs.
+    ID texts.List
+    // Lists the names.
+    Name texts.List
+    // Lists the factor key wrapped with each security key's secret.
+    Wrapped texts.List
+    // Lists when each was added.
+    Added texts.List
+
+    // Counts the security keys.
+    fn Len(self) i32 {
+        self.ID.Len()
+    }
+
+    // Finds a security key by its ID in hexadecimal, or -1.
+    fn Find(self, id String) i32 {
+        self.ID.Find(id)
+    }
+
+    // Adds a security key at the end.
+    fn Add(&self, id String, name String, wrapped String, added String) void {
+        self.ID.Append(text.Copy(id))
+        self.Name.Append(text.Copy(name))
+        self.Wrapped.Append(text.Copy(wrapped))
+        self.Added.Append(text.Copy(added))
+    }
+
+    // Removes the security key at a position.
+    fn RemoveAt(&self, index i32) void {
+        self.ID = self.ID.WithoutAt(index)
+        self.Name = self.Name.WithoutAt(index)
+        self.Wrapped = self.Wrapped.WithoutAt(index)
+        self.Added = self.Added.WithoutAt(index)
+    }
+}
+
+fn noSlots() Slots {
+    Slots {
+        Null = true
+        PC = texts.NewList()
+        Name = texts.NewList()
+        Public = texts.NewList()
+        Private = texts.NewList()
+        Counter = texts.NewList()
+        Generation = texts.NewList()
+        PINEpoch = texts.NewList()
+        Firmware = texts.NewList()
+        LastUsed = texts.NewList()
+    }
+}
+
+fn noFactors() Factors {
+    Factors {
+        ID = texts.NewList()
+        Name = texts.NewList()
+        Wrapped = texts.NewList()
+        Added = texts.NewList()
+    }
+}
+
+fn numberOf(value String) u64 {
+    var out u64 = 0
+    var index u64 = 0
+    while index < text.ByteLen(value) {
+        out = out * 10 + (texts.ByteAt(value, index) - 48)
+        index += 1
+    }
+    out
+}
+
+// The header of a key file. Byte fields hold hexadecimal, or "-" for
+// Go's nil.
+struct Header {
+    // Holds the format number.
+    Format i64
+    // Holds the Key's ID.
+    ID String
+    // Holds the level.
+    Level String
+    // Holds the owner, or nothing.
+    Owner String
+    // Holds when the Key was made.
+    Created String
+    // Holds the secret mixed into the guest PIN.
+    Secret String
+    // Holds the master key wrapped with the PIN.
+    Guest String
+    // Holds the master key wrapped with the recovery code.
+    Recovery String
+    // Counts PIN changes.
+    PINEpoch u64
+    // Lists the computers that remember the Key.
+    Slots Slots
+    // Lists the security keys.
+    Factors Factors
+    // Holds the salt asked of the security keys.
+    FactorSalt String
+    // Holds the factor key wrapped with the master key.
+    FactorKey String
+    // Holds the MAC over the rest of the header.
+    MAC String
+
+    // Reports whether the Key needs a security key.
+    fn Strong(self) bool {
+        self.Factors.Len() > 0
+    }
+}
+
+fn emptyHeader() Header {
+    Header {
+        Format = 0
+        ID = ""
+        Level = ""
+        Owner = ""
+        Created = "0001-01-01T00:00:00Z"
+        Secret = "-"
+        Guest = "-"
+        Recovery = "-"
+        PINEpoch = 0
+        Slots = noSlots()
+        Factors = noFactors()
+        FactorSalt = "-"
+        FactorKey = "-"
+        MAC = "-"
+    }
+}
+
+fn blobBytes(value String) own bytes.Bytes {
+    if value == "-" return bytes.FromText("")
+    const made = texts.FromHex(value) else {
+        return bytes.FromText("")
+    }
+    made
+}
+
+fn blobEmpty(value String) bool {
+    value == "-" || value == ""
+}
+
+fn writeBlob(&out gojson.Writer, value String) void {
+    if value == "-" {
+        out.Null()
+        return
+    }
+    out.Bytes(blobBytes(value))
+}
+
+fn writeTime(&out gojson.Writer, value String) void {
+    out.Raw("\"" + value + "\"")
+}
+
+fn writeSlots(&out gojson.Writer, slots Slots) void {
+    if slots.Null {
+        out.Null()
+        return
+    }
+    out.OpenList()
+    var index = 0
+    while index < slots.Len() {
+        out.Open()
+        out.Key("pc")
+        out.Text(slots.PC.At(index))
+        out.Key("name")
+        out.Text(slots.Name.At(index))
+        out.Key("public")
+        writeBlob(&out, slots.Public.At(index))
+        out.Key("private")
+        writeBlob(&out, slots.Private.At(index))
+        out.Key("counter")
+        out.Uint(slots.CounterAt(index))
+        out.Key("generation")
+        out.Uint(slots.GenerationAt(index))
+        out.Key("pin_epoch")
+        out.Uint(slots.EpochAt(index))
+        if slots.Firmware.At(index) != "" {
+            out.Key("firmware")
+            out.Text(slots.Firmware.At(index))
+        }
+        out.Key("last_used")
+        writeTime(&out, slots.LastUsed.At(index))
+        out.Close()
+        index += 1
+    }
+    out.CloseList()
+}
+
+fn writeFactors(&out gojson.Writer, factors Factors) void {
+    out.OpenList()
+    var index = 0
+    while index < factors.Len() {
+        out.Open()
+        out.Key("id")
+        writeBlob(&out, factors.ID.At(index))
+        out.Key("name")
+        out.Text(factors.Name.At(index))
+        out.Key("wrapped")
+        writeBlob(&out, factors.Wrapped.At(index))
+        out.Key("added")
+        writeTime(&out, factors.Added.At(index))
+        out.Close()
+        index += 1
+    }
+    out.CloseList()
+}
+
+// Writes a header as Go's encoding/json writes the struct, without the
+// MAC when `withMAC` is false.
+fn headerWriter(header Header, withMAC bool) gojson.Writer {
+    var out = gojson.NewWriter()
+    out.Open()
+    out.Key("format")
+    out.Int(header.Format)
+    out.Key("id")
+    out.Text(header.ID)
+    out.Key("level")
+    out.Text(header.Level)
+    if header.Owner != "" {
+        out.Key("owner")
+        out.Text(header.Owner)
+    }
+    out.Key("created")
+    writeTime(&out, header.Created)
+    out.Key("secret")
+    writeBlob(&out, header.Secret)
+    out.Key("guest")
+    writeBlob(&out, header.Guest)
+    out.Key("recovery")
+    writeBlob(&out, header.Recovery)
+    out.Key("pin_epoch")
+    out.Uint(header.PINEpoch)
+    out.Key("slots")
+    writeSlots(&out, header.Slots)
+    if header.Factors.Len() > 0 {
+        out.Key("factors")
+        writeFactors(&out, header.Factors)
+    }
+    if !blobEmpty(header.FactorSalt) {
+        out.Key("factor_salt")
+        writeBlob(&out, header.FactorSalt)
+    }
+    if !blobEmpty(header.FactorKey) {
+        out.Key("factor_key")
+        writeBlob(&out, header.FactorKey)
+    }
+    if withMAC && !blobEmpty(header.MAC) {
+        out.Key("mac")
+        writeBlob(&out, header.MAC)
+    }
+    out.Close()
+    out
+}
+
+fn macKey(master bytes.Bytes) Result<own bytes.Bytes, FileError> {
+    const info = bytes.FromText("sinty-key header v1")
+    const key = crypto.Hkdf(master, bytes.FromText(""), info, 32) else {
+        return .Err(.Failed("hkdf failed"))
+    }
+    .Ok(key)
+}
+
+// Computes the MAC of a header under a master key: HMAC-SHA-256, keyed
+// from the master key, over the header without its MAC.
+fn Digest(header Header, master bytes.Bytes) Result<String, FileError> {
+    const body = headerWriter(header, false).Compact() else problem {
+        return .Err(.Failed(problem))
+    }
+    const key = macKey(master) else error {
+        return .Err(error)
+    }
+    const tag = bytes.HmacSha256(key, bytes.FromText(body)) else {
+        return .Err(.Failed("hmac failed"))
+    }
+    .Ok(texts.Hex(tag))
+}
+
+// Sets the MAC of a header.
+fn Sign(&header Header, master bytes.Bytes) Result<void, FileError> {
+    const digest = Digest(header, master) else error {
+        return .Err(error)
+    }
+    header.MAC = digest
+    .Ok
+}
+
+// Checks the MAC of a header; Tampered when it does not match.
+fn Verify(header Header, master bytes.Bytes) Result<void, FileError> {
+    const digest = Digest(header, master) else error {
+        return .Err(error)
+    }
+    if header.MAC == "-" || !sameBytes(digest, header.MAC) {
+        return .Err(.Tampered)
+    }
+    .Ok
+}
+
+fn sameBytes(left String, right String) bool {
+    if text.ByteLen(left) != text.ByteLen(right) return false
+    var difference u64 = 0
+    var index u64 = 0
+    while index < text.ByteLen(left) {
+        difference = difference |
+            (texts.ByteAt(left, index) ^ texts.ByteAt(right, index))
+        index += 1
+    }
+    difference == 0
+}
+
+fn target() gojson.Target {
+    gojson.Top("keyfile.Header")
+}
+
+fn readBlob(&decoder gojson.Decoder, value gojson.Value) Option<String> {
+    if decoder.IsNull(value) return .Some("-")
+    match decoder.Bytes(value, target()) {
+        Some(data): .Some(texts.Hex(data))
+        None: .None
+    }
+}
+
+fn readTime(&decoder gojson.Decoder, value gojson.Value) Result<Option<String>, FileError> {
+    const read = decoder.Time(value) else {
+        return .Err(.NoKey)
+    }
+    match read {
+        Some(moment): match gojson.FormatTime(moment) {
+            Ok(written): .Ok(.Some(written))
+            Err(problem): .Err(.Failed(problem))
+        }
+        None: .Ok(.None)
+    }
+}
+
+fn readUint(&decoder gojson.Decoder, value gojson.Value, bits u64) Option<u64> {
+    decoder.Uint(value, target(), bits)
+}
+
+fn readText(&decoder gojson.Decoder, value gojson.Value) Option<String> {
+    decoder.Text(value, target())
+}
+
+fn readSlot(
+    &decoder gojson.Decoder,
+    value gojson.Value,
+    &slots Slots
+) Result<void, FileError> {
+    slots.Add("", "", 0, "")
+    const index = slots.Len() - 1
+    if decoder.IsNull(value) return .Ok
+    const object = decoder.Object(value, target())
+    var members = match object {
+        Some(found): found
+        None: {
+            return .Ok
+        }
+    }
+    while members.Next(decoder) {
+        const item = members.Value
+        if gojson.Named(members.Key, "pc") {
+            match readText(&decoder, item) {
+                Some(read): slots.PC.Set(index, $read)
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "name") {
+            match readText(&decoder, item) {
+                Some(read): slots.Name.Set(index, $read)
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "public") {
+            match readBlob(&decoder, item) {
+                Some(read): slots.Public.Set(index, $read)
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "private") {
+            match readBlob(&decoder, item) {
+                Some(read): slots.Private.Set(index, $read)
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "counter") {
+            match readUint(&decoder, item, 32) {
+                Some(read): slots.Counter.Set(index, format.U64(read))
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "generation") {
+            match readUint(&decoder, item, 64) {
+                Some(read): slots.Generation.Set(index, format.U64(read))
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "pin_epoch") {
+            match readUint(&decoder, item, 64) {
+                Some(read): slots.PINEpoch.Set(index, format.U64(read))
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "firmware") {
+            match readText(&decoder, item) {
+                Some(read): slots.Firmware.Set(index, $read)
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "last_used") {
+            const moment = readTime(&decoder, item) else error {
+                return .Err(error)
+            }
+            match moment {
+                Some(read): slots.LastUsed.Set(index, $read)
+                None: {}
+            }
+        }
+    }
+    .Ok
+}
+
+fn readFactor(
+    &decoder gojson.Decoder,
+    value gojson.Value,
+    &factors Factors
+) Result<void, FileError> {
+    factors.ID.Append("-")
+    factors.Name.Append("")
+    factors.Wrapped.Append("-")
+    factors.Added.Append("0001-01-01T00:00:00Z")
+    const index = factors.Len() - 1
+    if decoder.IsNull(value) return .Ok
+    const object = decoder.Object(value, target())
+    var members = match object {
+        Some(found): found
+        None: {
+            return .Ok
+        }
+    }
+    while members.Next(decoder) {
+        const item = members.Value
+        if gojson.Named(members.Key, "id") {
+            match readBlob(&decoder, item) {
+                Some(read): factors.ID.Set(index, $read)
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "name") {
+            match readText(&decoder, item) {
+                Some(read): factors.Name.Set(index, $read)
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "wrapped") {
+            match readBlob(&decoder, item) {
+                Some(read): factors.Wrapped.Set(index, $read)
+                None: {}
+            }
+            continue
+        }
+        if gojson.Named(members.Key, "added") {
+            const moment = readTime(&decoder, item) else error {
+                return .Err(error)
+            }
+            match moment {
+                Some(read): factors.Added.Set(index, $read)
+                None: {}
+            }
+        }
+    }
+    .Ok
+}
+
+fn readSlots(
+    &decoder gojson.Decoder,
+    value gojson.Value,
+    &header Header
+) Result<void, FileError> {
+    if decoder.IsNull(value) {
+        header.Slots = noSlots()
+        return .Ok
+    }
+    const list = decoder.List(value, target())
+    var items = match list {
+        Some(found): found
+        None: {
+            return .Ok
+        }
+    }
+    var slots = noSlots()
+    slots.Null = false
+    while items.Next(decoder) {
+        readSlot(&decoder, items.Value, &slots) else error {
+            return .Err(error)
+        }
+    }
+    header.Slots = slots
+    .Ok
+}
+
+fn readFactors(
+    &decoder gojson.Decoder,
+    value gojson.Value,
+    &header Header
+) Result<void, FileError> {
+    if decoder.IsNull(value) {
+        header.Factors = noFactors()
+        return .Ok
+    }
+    const list = decoder.List(value, target())
+    var items = match list {
+        Some(found): found
+        None: {
+            return .Ok
+        }
+    }
+    var factors = noFactors()
+    while items.Next(decoder) {
+        readFactor(&decoder, items.Value, &factors) else error {
+            return .Err(error)
+        }
+    }
+    header.Factors = factors
+    .Ok
+}
+
+fn readBlobField(
+    &decoder gojson.Decoder,
+    value gojson.Value,
+    current String
+) String {
+    match readBlob(&decoder, value) {
+        Some(read): read
+        None: text.Copy(current)
+    }
+}
+
+fn readTextField(
+    &decoder gojson.Decoder,
+    value gojson.Value,
+    current String
+) String {
+    match readText(&decoder, value) {
+        Some(read): read
+        None: text.Copy(current)
+    }
+}
+
+fn readMember(
+    &decoder gojson.Decoder,
+    key String,
+    item gojson.Value,
+    &header Header
+) Result<void, FileError> {
+    if gojson.Named(key, "format") {
+        match decoder.Int(item, target(), 64) {
+            Some(read): {
+                header.Format = read
+            }
+            None: {}
+        }
+        return .Ok
+    }
+    if gojson.Named(key, "id") {
+        header.ID = readTextField(&decoder, item, header.ID)
+        return .Ok
+    }
+    if gojson.Named(key, "level") {
+        header.Level = readTextField(&decoder, item, header.Level)
+        return .Ok
+    }
+    if gojson.Named(key, "owner") {
+        header.Owner = readTextField(&decoder, item, header.Owner)
+        return .Ok
+    }
+    if gojson.Named(key, "created") {
+        const moment = readTime(&decoder, item) else error {
+            return .Err(error)
+        }
+        match moment {
+            Some(read): {
+                header.Created = read
+            }
+            None: {}
+        }
+        return .Ok
+    }
+    if gojson.Named(key, "secret") {
+        header.Secret = readBlobField(&decoder, item, header.Secret)
+        return .Ok
+    }
+    if gojson.Named(key, "guest") {
+        header.Guest = readBlobField(&decoder, item, header.Guest)
+        return .Ok
+    }
+    if gojson.Named(key, "recovery") {
+        header.Recovery = readBlobField(&decoder, item, header.Recovery)
+        return .Ok
+    }
+    if gojson.Named(key, "pin_epoch") {
+        match readUint(&decoder, item, 64) {
+            Some(read): {
+                header.PINEpoch = read
+            }
+            None: {}
+        }
+        return .Ok
+    }
+    if gojson.Named(key, "slots") return readSlots(&decoder, item, &header)
+    if gojson.Named(key, "factors") return readFactors(&decoder, item, &header)
+    readFactorMember(&decoder, key, item, &header)
+    .Ok
+}
+
+fn readFactorMember(
+    &decoder gojson.Decoder,
+    key String,
+    item gojson.Value,
+    &header Header
+) void {
+    if gojson.Named(key, "factor_salt") {
+        header.FactorSalt = readBlobField(&decoder, item, header.FactorSalt)
+        return
+    }
+    if gojson.Named(key, "factor_key") {
+        header.FactorKey = readBlobField(&decoder, item, header.FactorKey)
+        return
+    }
+    if gojson.Named(key, "mac") {
+        header.MAC = readBlobField(&decoder, item, header.MAC)
+    }
+}
+
+// Reads a header from the bytes of a key file, as json.Unmarshal reads
+// them: NoKey for anything that is not a key file, Newer for a format
+// beyond this system's.
+fn ParseHeader(data bytes.Bytes) Result<Header, FileError> {
+    const made = gojson.NewDecoder(data) else {
+        return .Err(.NoKey)
+    }
+    var decoder = made
+    var header = emptyHeader()
+    const root = decoder.Root()
+    if !decoder.IsNull(root) {
+        const object = decoder.Object(root, target())
+        match object {
+            Some(found): {
+                var members = found
+                while members.Next(decoder) {
+                    readMember(
+                        &decoder,
+                        members.Key,
+                        members.Value,
+                        &header
+                    ) else error {
+                        return .Err(error)
+                    }
+                }
+            }
+            None: {}
+        }
+    }
+    match decoder.Finish() {
+        Ok: {}
+        Err(problem): {
+            return .Err(.NoKey)
+        }
+    }
+    if header.Format == 0 return .Err(.NoKey)
+    if header.Format > FormatStrong() return .Err(.Newer)
+    .Ok(header)
+}
+
+// Reads the key file of a drive mounted at a root.
+fn ReadHeader(root String) Result<Header, FileError> {
+    const path = KeyPath(root)
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
+        match error {
+            NotFound: {
+                return .Err(.NoKey)
+            }
+            _: {}
+        }
+        var operation = "open"
+        if linux.ErrorNumber(error) == 21 {
+            operation = "read"
+        }
+        return .Err(.Failed(PathFailure(operation, path, error)))
+    }
+    ParseHeader(data)
+}
+
+// Writes a header as the key file of a drive: indented JSON and a new
+// line, through a temporary file that is synced and renamed into place.
+fn WriteHeader(root String, header Header) Result<void, FileError> {
+    const directory = root + "/.sinty-key"
+    MakeAll(directory, 448) else reason {
+        return .Err(.Failed(reason))
+    }
+    const body = headerWriter(header, true).Indented("", "  ") else problem {
+        return .Err(.Failed(problem))
+    }
+    WriteReplacing(directory, ".key-", KeyPath(root), body + "\n") else reason {
+        return .Err(.Failed(reason))
+    }
+    .Ok
+}

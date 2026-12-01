@@ -1,0 +1,187 @@
+package sinty.key
+
+import crypto
+import std.bytes
+import std.text
+import texts
+
+// Tells why a key could not be unwrapped.
+enum SealError {
+    // The secret does not open the wrapped key.
+    WrongSecret
+    // The wrapped key does not have the size of one.
+    Malformed
+    // The key to wrap is not 32 bytes.
+    KeySize
+    // The cryptography library failed.
+    Failed
+}
+
+// Says in words what went wrong, as the Go original says it.
+fn DescribeSeal(error SealError) String {
+    match error {
+        WrongSecret: "wrong secret"
+        Malformed: "malformed wrapped key"
+        KeySize: "key must be 32 bytes"
+        Failed: "crypto failure"
+    }
+}
+
+// Holds the size of a wrapped key: salt, nonce, key and tag.
+fn BlobSize() u64 {
+    16 + 24 + 32 + 16
+}
+
+fn byteCount(data bytes.Bytes) u64 {
+    const size = data.Len() else {
+        return 0
+    }
+    size
+}
+
+fn derive(secret bytes.Bytes, salt bytes.Bytes) Result<own bytes.Bytes, SealError> {
+    const derived = crypto.Argon2id(secret, salt, 3, 65536, 1, 32) else {
+        return .Err(.Failed)
+    }
+    .Ok(derived)
+}
+
+// Returns random bytes from the system.
+fn Random(count u64) Result<own bytes.Bytes, SealError> {
+    const made = crypto.Random(count) else {
+        return .Err(.Failed)
+    }
+    .Ok(made)
+}
+
+fn cut(data bytes.Bytes, start u64, end u64) Result<own bytes.Bytes, SealError> {
+    const part = data.Slice(start, end) else {
+        return .Err(.Malformed)
+    }
+    .Ok(part)
+}
+
+// Wraps a 32-byte key with a secret: a random salt and nonce, an
+// Argon2id key from the secret, and XChaCha20-Poly1305.
+fn Wrap(key bytes.Bytes, secret bytes.Bytes) Result<own bytes.Bytes, SealError> {
+    if byteCount(key) != 32 return .Err(.KeySize)
+    const head = Random(40) else error {
+        return .Err(error)
+    }
+    const salt = cut(head, 0, 16) else error {
+        return .Err(error)
+    }
+    const nonce = cut(head, 16, 40) else error {
+        return .Err(error)
+    }
+    const derived = derive(secret, salt) else error {
+        return .Err(error)
+    }
+    const sealed = crypto.SealX(derived, nonce, key, bytes.FromText("")) else {
+        return .Err(.Failed)
+    }
+    const joined = texts.FromHex(texts.Hex(head) + texts.Hex(sealed)) else {
+        return .Err(.Failed)
+    }
+    .Ok(joined)
+}
+
+// Unwraps a key Wrap made; WrongSecret when the secret does not open it.
+fn Unwrap(blob bytes.Bytes, secret bytes.Bytes) Result<own bytes.Bytes, SealError> {
+    if byteCount(blob) != BlobSize() return .Err(.Malformed)
+    const salt = cut(blob, 0, 16) else error {
+        return .Err(error)
+    }
+    const nonce = cut(blob, 16, 40) else error {
+        return .Err(error)
+    }
+    const sealed = cut(blob, 40, BlobSize()) else error {
+        return .Err(error)
+    }
+    const derived = derive(secret, salt) else error {
+        return .Err(error)
+    }
+    const opened = crypto.OpenX(derived, nonce, sealed, bytes.FromText("")) else {
+        return .Err(.WrongSecret)
+    }
+    .Ok(opened)
+}
+
+// Makes a recovery code: 16 random bytes in Crockford base32, in groups
+// of five characters joined by dashes.
+fn RecoveryCode() Result<String, SealError> {
+    const raw = Random(16) else error {
+        return .Err(error)
+    }
+    .Ok(CodeOf(raw))
+}
+
+// Writes bytes as a recovery code, the way RecoveryCode does.
+fn CodeOf(raw bytes.Bytes) String {
+    const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    var out = ""
+    var gathered u64 = 0
+    var bits u64 = 0
+    var emitted u64 = 0
+    var index u64 = 0
+    while index < byteCount(raw) {
+        const value = raw.At(index) else {
+            return out
+        }
+        gathered = ((gathered << 8) | value) & 4294967295
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            if emitted != 0 && emitted % 5 == 0 {
+                out += "-"
+            }
+            const digit = (gathered >> bits) & 31
+            out += texts.Slice(alphabet, digit, digit + 1)
+            emitted += 1
+        }
+        index += 1
+    }
+    out
+}
+
+// Turns a typed recovery code into the bytes it stands for: letters in
+// upper case, spaces and dashes dropped, O read as 0 and I and L as 1, in
+// groups of five. Like the Go original, a character beyond ASCII counts as
+// the low byte of its code point.
+fn NormalizeCode(code String) own bytes.Bytes {
+    var hex = ""
+    var count u64 = 0
+    var at u64 = 0
+    const size = text.ByteLen(code)
+    while at < size {
+        const read = texts.RuneAt(code, at)
+        at += read.Width
+        var value = read.Code
+        if value >= 97 && value <= 122 {
+            value -= 32
+        } else {
+            if value == 32 || value == 45 continue
+        }
+        if value == 79 {
+            value = 48
+        }
+        if value == 73 || value == 76 {
+            value = 49
+        }
+        if count != 0 && count % 5 == 0 {
+            hex += "2d"
+        }
+        hex += hexByte(value & 255)
+        count += 1
+    }
+    const made = texts.FromHex(hex) else {
+        return bytes.FromText("")
+    }
+    made
+}
+
+fn hexByte(value u64) String {
+    const digits = "0123456789abcdef"
+    texts.Slice(digits, value >> 4, (value >> 4) + 1) +
+        texts.Slice(digits, value & 15, (value & 15) + 1)
+}

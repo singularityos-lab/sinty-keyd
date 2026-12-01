@@ -1,0 +1,360 @@
+package sinty.key
+
+import crypto
+import linux
+import std.bytes
+import std.format
+import std.fs
+import std.text
+import texts
+
+fn parentOf(path String) String {
+    var end = text.ByteLen(path)
+    while end > 1 && texts.ByteAt(path, end - 1) == 47 {
+        end -= 1
+    }
+    while end > 0 && texts.ByteAt(path, end - 1) != 47 {
+        end -= 1
+    }
+    while end > 1 && texts.ByteAt(path, end - 1) == 47 {
+        end -= 1
+    }
+    if end == 0 return "."
+    texts.Slice(path, 0, end)
+}
+
+// Makes a directory and its missing parents, as Go's os.MkdirAll does,
+// and words a failure as Go does.
+fn MakeAll(path String, mode u32) Result<void, String> {
+    match linux.Status(path) {
+        Ok(found): {
+            if found.IsDirectory() return .Ok
+            return .Err("mkdir " + path + ": not a directory")
+        }
+        Err(error): {}
+    }
+    const parent = parentOf(path)
+    if parent != path && parent != "." && parent != "/" {
+        MakeAll(parent, mode) else reason {
+            return .Err(reason)
+        }
+    }
+    match linux.MakeDirectory(path, mode) {
+        Ok: .Ok
+        Err(error): {
+            match linux.LinkStatus(path) {
+                Ok(found): {
+                    if found.IsDirectory() return .Ok
+                }
+                Err(missing): {}
+            }
+            .Err(PathFailure("mkdir", path, error))
+        }
+    }
+}
+
+fn temporaryName(directory String, prefix String) String {
+    const raw = crypto.Random(4) else {
+        return directory + "/" + prefix + "0"
+    }
+    var value u64 = 0
+    var index u64 = 0
+    while index < 4 {
+        const part = raw.At(index) else {
+            break
+        }
+        value = (value << 8) | part
+        index += 1
+    }
+    directory + "/" + prefix + format.U64(value)
+}
+
+fn writeAll(descriptor i32, name String, content bytes.Bytes) Result<void, String> {
+    const size = content.Len() else {
+        return .Err("write " + name + ": invalid argument")
+    }
+    var done u64 = 0
+    while done < size {
+        const rest = content.Slice(done, size) else {
+            return .Err("write " + name + ": invalid argument")
+        }
+        const written = linux.WriteSome(descriptor, rest) else error {
+            return .Err(PathFailure("write", name, error))
+        }
+        done += written
+    }
+    .Ok
+}
+
+// Writes a file anew the safe way, as Go's os.CreateTemp, Write, Sync,
+// Close and Rename do: a temporary file in the same directory with mode
+// 0600, synced, renamed over the path, then the directory synced. The
+// temporary file is removed when anything fails.
+fn WriteReplacing(
+    directory String,
+    prefix String,
+    path String,
+    content String
+) Result<void, String> {
+    var name = temporaryName(directory, prefix)
+    var attempts = 0
+    var descriptor i32 = 0 - 1
+    while descriptor < 0 {
+        match linux.CreateNew(name, 384) {
+            Ok(opened): {
+                descriptor = opened
+            }
+            Err(error): {
+                attempts += 1
+                const taken = match error {
+                    Exists: true
+                    _: false
+                }
+                if !taken || attempts >= 10000 {
+                    return .Err(PathFailure("open", name, error))
+                }
+                name = temporaryName(directory, prefix)
+            }
+        }
+    }
+    const result = finishReplacing(descriptor, name, path, content)
+    match linux.RemovePath(name) {
+        Ok: {}
+        // The rename already moved it away when everything went well.
+        Err(error): {}
+    }
+    match result {
+        Ok: {}
+        Err(reason): {
+            return .Err(reason)
+        }
+    }
+    match linux.OpenDirectory(directory) {
+        Ok(opened): {
+            match linux.SyncDescriptor(opened) {
+                Ok: {}
+                // Go ignores a failed sync of the directory too.
+                Err(error): {}
+            }
+            linux.CloseDescriptor(opened)
+        }
+        Err(error): {}
+    }
+    .Ok
+}
+
+fn finishReplacing(
+    descriptor i32,
+    name String,
+    path String,
+    content String
+) Result<void, String> {
+    match writeAll(descriptor, name, bytes.FromText(content)) {
+        Ok: {}
+        Err(reason): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(reason)
+        }
+    }
+    match linux.SyncDescriptor(descriptor) {
+        Ok: {}
+        Err(error): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(PathFailure("sync", name, error))
+        }
+    }
+    linux.CloseDescriptor(descriptor)
+    match linux.Rename(name, path) {
+        Ok: .Ok
+        Err(error): .Err(
+            "rename " + name + " " + path + ": " +
+            linux.ErrorText(linux.ErrorNumber(error))
+        )
+    }
+}
+
+// Returns the environment of this program with one more entry at its end,
+// as Go's append(os.Environ(), entry) does.
+fn environmentWith(entry String) String {
+    linux.Environment() + entry + "\0"
+}
+
+// Makes a new directory with mode 0700 beneath a parent, as Go's
+// os.MkdirTemp does, and returns its path.
+fn MakeTemporaryDirectory(parent String, prefix String) Result<String, String> {
+    var attempts = 0
+    while true {
+        const name = temporaryName(parent, prefix)
+        match linux.MakeDirectory(name, 448) {
+            Ok: {
+                return .Ok(name)
+            }
+            Err(error): {
+                attempts += 1
+                const taken = match error {
+                    Exists: true
+                    _: false
+                }
+                if !taken || attempts >= 10000 {
+                    return .Err(
+                        "mkdirtemp " + parent + "/" + prefix + "*: " +
+                        linux.ErrorText(linux.ErrorNumber(error))
+                    )
+                }
+            }
+        }
+    }
+    .Err("mkdirtemp " + parent + "/" + prefix + "*: file exists")
+}
+
+// Writes a file anew with the given mode for a new file, as Go's
+// os.WriteFile does.
+fn WriteFileMode(path String, data bytes.Bytes, mode u32) Result<void, String> {
+    const flags = linux.WriteOnlyFlag() | linux.CreateFlag() |
+        linux.TruncateFlag()
+    const descriptor = linux.OpenFile(path, flags, mode) else error {
+        return .Err(PathFailure("open", path, error))
+    }
+    match writeAll(descriptor, path, data) {
+        Ok: {}
+        Err(reason): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(reason)
+        }
+    }
+    linux.CloseDescriptor(descriptor)
+    .Ok
+}
+
+// Lists the names in a directory sorted, as Go's os.ReadDir does; an
+// empty list when it cannot be read.
+fn SortedNames(directory String) texts.List {
+    var names = texts.NewList()
+    const opened = fs.OpenDir(directory) else {
+        return names
+    }
+    var reader = opened
+    while true {
+        const next = reader.Next() else {
+            break
+        }
+        match next {
+            Some(name): names.Append($name)
+            None: {
+                break
+            }
+        }
+    }
+    match reader.Close() {
+        Ok(closed): {}
+        // A listing that would not close was read all the same.
+        Err(problem): {}
+    }
+    names.Sorted()
+}
+
+// Overwrites every file of a scratch directory with zeros, then removes
+// the directory, as the Go original's wipeDir does.
+fn wipeDirectory(directory String) void {
+    const opened = fs.OpenDir(directory) else {
+        return
+    }
+    var reader = opened
+    while true {
+        const next = reader.Next() else {
+            break
+        }
+        const name = match next {
+            Some(found): found
+            None: {
+                break
+            }
+        }
+        const path = directory + "/" + name
+        match linux.Status(path) {
+            Ok(found): {
+                const zeros = zeroBytes(found.Size)
+                match WriteFileMode(path, zeros, 384) {
+                    Ok: {}
+                    // The directory goes away below in any case.
+                    Err(reason): {}
+                }
+            }
+            Err(error): {}
+        }
+    }
+    match reader.Close() {
+        Ok(closed): {}
+        // Nothing is left to do with a directory that would not close.
+        Err(problem): {}
+    }
+    match fs.RemoveTree(directory, 1024, 8) {
+        Ok: {}
+        // Go ignores a failed RemoveAll of the scratch directory too.
+        Err(problem): {}
+    }
+}
+
+fn zeroBytes(count u64) own bytes.Bytes {
+    var hex = ""
+    var index u64 = 0
+    while index < count {
+        hex += "00"
+        index += 1
+    }
+    const made = texts.FromHex(hex) else {
+        return bytes.FromText("")
+    }
+    made
+}
+
+// Writes a number in lower-case hexadecimal without leading zeros.
+fn LowerHex(value u64) String {
+    const digits = "0123456789abcdef"
+    if value == 0 return "0"
+    var out = ""
+    var rest = value
+    while rest > 0 {
+        const digit = rest & 15
+        out = texts.Slice(digits, digit, digit + 1) + out
+        rest = rest >> 4
+    }
+    out
+}
+
+fn digitValue(code u64) u64 {
+    if code >= 48 && code <= 57 return code - 48
+    if code >= 97 && code <= 122 return code - 87
+    if code >= 65 && code <= 90 return code - 55
+    99
+}
+
+// Reads an unsigned number in a base and a size in bits, as Go's
+// strconv.ParseUint does, and words a failure as it does.
+fn ParseUnsigned(value String, base u64, bits u64) Result<u64, String> {
+    const quoted = "strconv.ParseUint: parsing " + texts.Quoted(value) + ": "
+    const size = text.ByteLen(value)
+    if size == 0 return .Err(quoted + "invalid syntax")
+    var limit u64 = 18446744073709551615
+    if bits < 64 {
+        limit = (1 << bits) - 1
+    }
+    var out u64 = 0
+    var overflow = false
+    var index u64 = 0
+    while index < size {
+        const code = texts.ByteAt(value, index)
+        index += 1
+        if code == 95 return .Err(quoted + "invalid syntax")
+        const digit = digitValue(code)
+        if digit >= base return .Err(quoted + "invalid syntax")
+        if overflow continue
+        if out > (limit - digit) / base {
+            overflow = true
+            continue
+        }
+        out = out * base + digit
+    }
+    if overflow return .Err(quoted + "value out of range")
+    .Ok(out)
+}

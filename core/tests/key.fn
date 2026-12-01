@@ -1,0 +1,253 @@
+package sinty.key
+
+import linux
+import std.fs
+import std.text
+import texts
+
+fn freshRoot(name String) String {
+    const root = "testdata/run-" + name
+    match fs.RemoveTree(root, 256, 8) {
+        Ok: {}
+        // Nothing was there yet.
+        Err(problem): {}
+    }
+    MakeAll(root, 448) else reason {
+        panic(reason)
+    }
+    root
+}
+
+fn newKey(name String) Created {
+    const made = Create(freshRoot(name), "482915") else error {
+        panic(Describe(error))
+    }
+    made
+}
+
+fn reopen(root String) Key {
+    const key = OpenKey(root) else error {
+        panic(Describe(error))
+    }
+    key
+}
+
+fn copyKey(from String, name String) String {
+    const to = freshRoot(name)
+    const data = linux.ReadRange(KeyPath(from), 0, linux.MaxRange()) else {
+        panic("cannot read the key file")
+    }
+    MakeAll(to + "/.sinty-key", 448) else reason {
+        panic(reason)
+    }
+    WriteFileMode(KeyPath(to), data, 384) else reason {
+        panic(reason)
+    }
+    to
+}
+
+fn says(result Result<void, KeyError>, wanted String) bool {
+    match result {
+        Ok: wanted == ""
+        Err(error): Describe(error) == wanted
+    }
+}
+
+fn opens(
+    result Result<Unlocked, KeyError>,
+    mode String
+) bool {
+    match result {
+        Ok(done): done.Mode == mode && byteCount(done.Master) == 32
+        Err(error): false
+    }
+}
+
+fn refuses(result Result<Unlocked, KeyError>, wanted String) bool {
+    match result {
+        Ok(done): false
+        Err(error): Describe(error) == wanted
+    }
+}
+
+fn masterOf(result Result<Unlocked, KeyError>) String {
+    match result {
+        Ok(done): texts.Hex(done.Master)
+        Err(error): Describe(error)
+    }
+}
+
+fn nobody() own SoftKeys {
+    NewSoftKeys()
+}
+
+test "a Key unlocks as a guest with its PIN" {
+    const made = newKey("guest")
+    const root = text.Copy(made.Key.Root)
+    match Create(root, "123456") {
+        Ok(again): expect(false)
+        Err(error): expect(Describe(error) == "this drive is already a Sinty Key")
+    }
+    var none = NewNoTPM()
+    var keys = nobody()
+    var key = reopen(root)
+    expect(opens(key.Unlock(&none, &keys, "482915"), "guest"))
+    var pc = NewFakeTPM("pc-a")
+    var wrong = reopen(root)
+    expect(refuses(wrong.Unlock(&pc, &keys, "000000"), "wrong PIN"))
+    match Create(freshRoot("short"), "12") {
+        Ok(short): expect(false)
+        Err(error): expect(Describe(error) == "the PIN is too short")
+    }
+}
+
+test "a remembered computer unlocks through its TPM" {
+    const made = newKey("remembered")
+    const root = text.Copy(made.Key.Root)
+    var a = NewFakeTPM("pc-a")
+    var none = NewNoTPM()
+    var keys = nobody()
+    var key = reopen(root)
+    expect(says(key.Remember(&a, &keys, "482915", "Desk", "amd"), ""))
+    var again = reopen(root)
+    const guest = masterOf(again.Unlock(&none, &keys, "482915"))
+    var trusted = reopen(root)
+    const opened = trusted.Unlock(&a, &keys, "482915")
+    expect(opens(opened, "trusted"))
+    expect(masterOf(opened) == guest)
+    var wrong = reopen(root)
+    expect(refuses(wrong.Unlock(&a, &keys, "111111"), "wrong PIN"))
+    expect(a.Failures == 1)
+    const pc = a.Fingerprint() else {
+        panic("no fingerprint")
+    }
+    const seen = reopen(root)
+    const at = seen.Header.Slots.Find(pc)
+    expect(at >= 0 && seen.Header.Slots.Name.At(at) == "Desk")
+    expect(seen.Header.Slots.Firmware.At(at) == "amd")
+    expect(seen.Header.Slots.GenerationAt(at) == 2)
+    var b = NewFakeTPM("pc-b")
+    var other = reopen(root)
+    expect(opens(other.Unlock(&b, &keys, "482915"), "guest"))
+}
+
+test "an older copy of a Key is refused" {
+    const made = newKey("copy")
+    const root = text.Copy(made.Key.Root)
+    var a = NewFakeTPM("pc-a")
+    var b = NewFakeTPM("pc-b")
+    var keys = nobody()
+    var key = reopen(root)
+    expect(says(key.Remember(&a, &keys, "482915", "Desk", ""), ""))
+    const clone = copyKey(root, "copy-clone")
+    var real = reopen(root)
+    expect(opens(real.Unlock(&a, &keys, "482915"), "trusted"))
+    var copied = reopen(clone)
+    expect(refuses(copied.Unlock(&a, &keys, "482915"), Describe(.Copy)))
+    var elsewhere = reopen(clone)
+    expect(opens(elsewhere.Unlock(&b, &keys, "482915"), "guest"))
+    var after = reopen(root)
+    expect(opens(after.Unlock(&a, &keys, "482915"), "trusted"))
+    var lost = reopen(root)
+    const backup = copyKey(root, "copy-backup")
+    var restored = reopen(backup)
+    expect(says(restored.Recover(&a, text.Copy(made.Code), "975310"), ""))
+    expect(refuses(lost.Unlock(&a, &keys, "482915"), Describe(.Copy)))
+}
+
+test "the PIN changes on every remembered computer" {
+    const made = newKey("pin")
+    const root = text.Copy(made.Key.Root)
+    var a = NewFakeTPM("pc-a")
+    var b = NewFakeTPM("pc-b")
+    var keys = nobody()
+    var key = reopen(root)
+    expect(says(key.Remember(&a, &keys, "482915", "Desk", ""), ""))
+    expect(says(key.Remember(&b, &keys, "482915", "Laptop", ""), ""))
+    var wrong = reopen(root)
+    expect(says(wrong.ChangePIN(&a, &keys, "000000", "735190"), "wrong PIN"))
+    var change = reopen(root)
+    expect(says(change.ChangePIN(&a, &keys, "482915", "735190"), ""))
+    var old = reopen(root)
+    expect(refuses(old.Unlock(&a, &keys, "482915"), "wrong PIN"))
+    var here = reopen(root)
+    expect(opens(here.Unlock(&a, &keys, "735190"), "trusted"))
+    var oldThere = reopen(root)
+    expect(!opens(oldThere.Unlock(&b, &keys, "482915"), "trusted"))
+    var there = reopen(root)
+    expect(opens(there.Unlock(&b, &keys, "735190"), "trusted"))
+    const pc = b.Fingerprint() else {
+        panic("no fingerprint")
+    }
+    const seen = reopen(root)
+    const at = seen.Header.Slots.Find(pc)
+    expect(seen.Header.Slots.EpochAt(at) == seen.Header.PINEpoch)
+}
+
+test "the recovery code sets a new PIN" {
+    const made = newKey("recover")
+    const root = text.Copy(made.Key.Root)
+    var none = NewNoTPM()
+    var keys = nobody()
+    var wrong = reopen(root)
+    const bad = wrong.Recover(&none, "AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", "246810")
+    expect(says(bad, "wrong recovery code"))
+    const typed = texts.Lower(texts.Replace(text.Copy(made.Code), "-", " "))
+    var key = reopen(root)
+    expect(says(key.Recover(&none, typed, "246810"), ""))
+    var fresh = reopen(root)
+    expect(opens(fresh.Unlock(&none, &keys, "246810"), "guest"))
+    var forgotten = reopen(root)
+    expect(refuses(forgotten.Unlock(&none, &keys, "482915"), "wrong PIN"))
+}
+
+test "a changed header is refused" {
+    const made = newKey("tampered")
+    const root = text.Copy(made.Key.Root)
+    var a = NewFakeTPM("pc-a")
+    var keys = nobody()
+    var key = reopen(root)
+    expect(says(key.Remember(&a, &keys, "482915", "Desk", ""), ""))
+    var changed = reopen(root)
+    changed.Header.Slots.Generation.Set(0, "99")
+    WriteHeader(root, changed.Header) else error {
+        panic(DescribeFile(error))
+    }
+    var refused = reopen(root)
+    const wanted = "key header does not match its key"
+    expect(refuses(refused.Unlock(&a, &keys, "482915"), wanted))
+}
+
+test "a forgotten computer unlocks as a guest" {
+    const made = newKey("forget")
+    const root = text.Copy(made.Key.Root)
+    var a = NewFakeTPM("pc-a")
+    var keys = nobody()
+    var key = reopen(root)
+    expect(says(key.Remember(&a, &keys, "482915", "Desk", ""), ""))
+    const clone = copyKey(root, "forget-clone")
+    const pc = a.Fingerprint() else {
+        panic("no fingerprint")
+    }
+    var forget = reopen(root)
+    expect(says(forget.Forget(&a, &keys, "482915", pc), ""))
+    var after = reopen(root)
+    expect(opens(after.Unlock(&a, &keys, "482915"), "guest"))
+    var copied = reopen(clone)
+    expect(refuses(copied.Unlock(&a, &keys, "482915"), Describe(.Copy)))
+    var twice = reopen(root)
+    const again = twice.Forget(&a, &keys, "482915", pc)
+    expect(says(again, "this computer is not remembered by the Key"))
+}
+
+test "the data key is derived the same way every time" {
+    const master = texts.FromHex(
+        "0707070707070707070707070707070707070707070707070707070707070707"
+    ) else {
+        panic("hex")
+    }
+    const a = DataKey(master)
+    const b = DataKey(master)
+    expect(byteCount(a) == 64 && texts.Hex(a) == texts.Hex(b))
+    expect(texts.Slice(texts.Hex(a), 0, 64) != texts.Hex(master))
+}

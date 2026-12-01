@@ -1,0 +1,110 @@
+package sinty.key
+
+import linux
+import std.format
+import std.text
+import texts
+
+fn verifiedSays(sys String) String {
+    match BadgeVerified(sys) {
+        Ok: ""
+        Err(error): DescribeBadge(error)
+    }
+}
+
+fn badgeSays(result Result<void, BadgeError>) String {
+    match result {
+        Ok: ""
+        Err(error): DescribeBadge(error)
+    }
+}
+
+test "badges are allowed until the policy turns them off" {
+    const policy = freshRoot("policy") + "/sinty/key-badge"
+    expect(BadgeAllowed(policy))
+    expect(badgeSays(SetBadgeAllowed(policy, false)) == "" && !BadgeAllowed(policy))
+    expect(badgeSays(SetBadgeAllowed(policy, true)) == "" && BadgeAllowed(policy))
+}
+
+test "only a verified system takes badges" {
+    const sys = freshRoot("verified")
+    var hash = ""
+    var count = 0
+    while count < 32 {
+        hash += "ab"
+        count += 1
+    }
+    putFile(sys + "/proc/cmdline", "quiet sing.roothash=" + hash + " lockdown=integrity\n")
+    putFile(sys + "/sys/kernel/security/lockdown", "none [integrity] confidentiality\n")
+    putFile(sys + "/sys/block/dm-0/dm/uuid", "CRYPT-VERITY-1234-root\n")
+    expect(verifiedSays(sys) == "")
+    putFile(sys + "/sys/kernel/security/lockdown", "[none] integrity confidentiality\n")
+    const base = "this computer does not run a verified system: "
+    expect(verifiedSays(sys) == base + "kernel lockdown is off")
+    putFile(sys + "/sys/kernel/security/lockdown", "none integrity [confidentiality]\n")
+    putFile(sys + "/sys/block/dm-0/dm/uuid", "CRYPT-LUKS2-1234-data\n")
+    expect(verifiedSays(sys) == base + "the system is not on a verity device")
+    putFile(sys + "/sys/block/dm-0/dm/uuid", "CRYPT-VERITY-1234-root\n")
+    putFile(sys + "/proc/cmdline", "quiet\n")
+    expect(verifiedSays(sys) == base + "no root hash on the kernel command line")
+}
+
+test "the badge account comes and goes in the account files" {
+    const etc = freshRoot("accounts")
+    const alex = "alex:x:1000:1000:Alex:/home/alex:/bin/bash\n"
+    putFile(etc + "/passwd", "root:x:0:0:root:/root:/bin/bash\n" + alex)
+    putFile(etc + "/group", "root:x:0:\nalex:x:1000:\n")
+    putFile(etc + "/shadow", "root:!:1::::::\nalex:$6$x:1::::::\n")
+    linux.ChangeMode(etc + "/shadow", 384) else {
+        panic("chmod")
+    }
+    expect(badgeSays(AddBadgeAccount(etc, "Sam: Doe\n")) == "")
+    expect(badgeSays(AddBadgeAccount(etc, "Sam")) == "")
+    const passwd = fileText(etc + "/passwd")
+    const id = format.U64(BadgeID())
+    const want = "sinty-badge:x:" + id + ":" + id + ":Sam:" + BadgeHome() + ":" + BadgeShell()
+    expect(texts.Split(passwd, 10).Len() == 4)
+    expect(text.Contains(passwd, want) && text.Contains(passwd, "alex:x:1000"))
+    const shadowMode = linux.Status(etc + "/shadow") else {
+        panic("status")
+    }
+    expect((shadowMode.Mode & 511) == 384)
+    const shadow = fileText(etc + "/shadow")
+    expect(text.Contains(shadow, "sinty-badge:*:") && text.Contains(shadow, "alex:$6$x"))
+    expect(badgeSays(RemoveBadgeAccount(etc)) == "")
+    const names = tableNames()
+    var index = 0
+    while index < names.Len() {
+        const data = fileText(etc + "/" + names.At(index))
+        expect(!text.Contains(data, "sinty-badge") && text.Contains(data, "alex"))
+        index += 1
+    }
+    putFile(etc + "/passwd", "other:x:" + id + ":100::/home/other:/bin/sh\n")
+    const taken = "the badge account name is already used on this computer"
+    expect(badgeSays(AddBadgeAccount(etc, "Sam")) == taken)
+}
+
+test "a ticket is new every time and only root reads it" {
+    const path = freshRoot("ticket") + "/badge/ticket"
+    const a = NewTicket(path) else error {
+        panic(DescribeBadge(error))
+    }
+    expect(text.ByteLen(a) == 64)
+    const b = NewTicket(path) else error {
+        panic(DescribeBadge(error))
+    }
+    const facts = linux.Status(path) else {
+        panic("status")
+    }
+    expect(a != b && texts.TrimSpace(fileText(path)) == b)
+    expect((facts.Mode & 511) == 384)
+}
+
+test "the badge account's processes are found" {
+    const proc = freshRoot("proc")
+    putFile(proc + "/12/status", "Name:\tbash\nUid:\t61000\t61000\t61000\t61000\n")
+    putFile(proc + "/13/status", "Name:\tsh\nUid:\t1000\t1000\t1000\t1000\n")
+    putFile(proc + "/self/status", "Uid:\t61000\n")
+    const found = ProcessesOf(proc, BadgeID())
+    expect(found.Len() == 1 && found.At(0) == "12")
+}

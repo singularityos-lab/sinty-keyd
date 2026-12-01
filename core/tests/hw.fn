@@ -1,0 +1,38 @@
+package sinty.key
+
+import std.bytes
+
+fn putFile(path String, content String) void {
+    MakeAll(parentOf(path), 493) else reason {
+        panic(reason)
+    }
+    WriteFileMode(path, bytes.FromText(content), 420) else reason {
+        panic(reason)
+    }
+}
+
+fn pciDevice(root String, slot String, class String, vendor String) void {
+    const device = root + "/sys/bus/pci/devices/" + slot
+    putFile(device + "/class", class + "\n")
+    putFile(device + "/vendor", vendor + "\n")
+}
+
+test "the firmware family follows the display controllers" {
+    const root = freshRoot("family")
+    expect(FirmwareFamily(root) == "generic")
+    pciDevice(root, "0000:00:02.0", "0x030000", "0x8086")
+    pciDevice(root, "0000:00:1f.3", "0x040300", "0x10de")
+    expect(FirmwareFamily(root) == "intel")
+    pciDevice(root, "0000:01:00.0", "0x030200", "0x10de")
+    expect(FirmwareFamily(root) == "nvidia")
+}
+
+test "the computer is named by DMI unless it is a placeholder" {
+    const root = freshRoot("name")
+    expect(ComputerName(root) == "Computer")
+    putFile(root + "/sys/class/dmi/id/product_name", "To Be Filled By O.E.M.\n")
+    putFile(root + "/etc/hostname", "desk\n")
+    expect(ComputerName(root) == "desk")
+    putFile(root + "/sys/class/dmi/id/product_name", "Yoga Slim 7\n")
+    expect(ComputerName(root) == "Yoga Slim 7")
+}

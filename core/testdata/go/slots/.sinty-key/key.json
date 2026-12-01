@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "aa",
+  "level": "base",
+  "owner": "mirko \u003cx\u003e\u0026",
+  "created": "2026-11-30T21:04:05Z",
+  "secret": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=",
+  "guest": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg==",
+  "recovery": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw==",
+  "pin_epoch": 7,
+  "slots": [
+    {
+      "pc": "pc1",
+      "name": "Desk è",
+      "public": "CQkJCQk=",
+      "private": "",
+      "counter": 25231361,
+      "generation": 12,
+      "pin_epoch": 7,
+      "firmware": "intel",
+      "last_used": "2026-11-30T22:04:05Z"
+    },
+    {
+      "pc": "pc2",
+      "name": "Laptop",
+      "public": null,
+      "private": null,
+      "counter": 4294967295,
+      "generation": 18446744073709551615,
+      "pin_epoch": 6,
+      "last_used": "0001-01-01T00:00:00Z"
+    }
+  ],
+  "mac": "h5qCIsSbZqI04tK/Fudttzs3ImbzSqVe2oXwSSMfGbM="
+}

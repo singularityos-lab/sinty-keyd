@@ -1,0 +1,508 @@
+package sinty.key
+
+import crypto
+import linux
+import std.bytes
+import std.format
+import std.text
+import texts
+
+// Names the account a visitor with a badge Key logs in as.
+fn BadgeUser() String {
+    "sinty-badge"
+}
+
+// Holds the user and group id of the badge account.
+fn BadgeID() u64 {
+    61000
+}
+
+// Names the home of the badge account.
+fn BadgeHome() String {
+    "/run/sinty-badge/home"
+}
+
+// Names the shell of the badge account.
+fn BadgeShell() String {
+    "/bin/bash"
+}
+
+// Tells why a badge could not be used.
+enum BadgeError {
+    // The computer does not run a verified system, and why.
+    Unverified(detail String)
+    // The badge account's id is taken by another account.
+    Taken
+    // A file operation failed, in Go's words.
+    Failed(reason String)
+}
+
+// Says in words what went wrong, as the Go original says it.
+fn DescribeBadge(error BadgeError) String {
+    match error {
+        Unverified(detail): {
+            const base = "this computer does not run a verified system"
+            if detail == "" return base
+            base + ": " + detail
+        }
+        Taken: "the badge account name is already used on this computer"
+        Failed(reason): text.Copy(reason)
+    }
+}
+
+// Reports whether badges are allowed: unless the policy file says off.
+fn BadgeAllowed(policy String) bool {
+    const data = linux.ReadRange(policy, 0, linux.MaxRange()) else {
+        return true
+    }
+    texts.TrimSpace(texts.Lossy(data)) != "off"
+}
+
+// Allows badges by removing the policy file, or forbids them by writing
+// off into it.
+fn SetBadgeAllowed(policy String, on bool) Result<void, BadgeError> {
+    if on {
+        match linux.RemovePath(policy) {
+            Ok: {}
+            Err(error): {
+                match error {
+                    NotFound: {}
+                    _: {
+                        return .Err(.Failed(PathFailure("remove", policy, error)))
+                    }
+                }
+            }
+        }
+        return .Ok
+    }
+    MakeAll(parentOf(policy), 493) else reason {
+        return .Err(.Failed(reason))
+    }
+    writeAtomic(policy, bytes.FromText("off\n"), 420) else reason {
+        return .Err(.Failed(reason))
+    }
+    .Ok
+}
+
+fn lastRootHash(cmdline String) String {
+    const words = texts.Fields(cmdline)
+    var hash = ""
+    var index = 0
+    while index < words.Len() {
+        const word = words.At(index)
+        index += 1
+        const prefix = "sing.roothash="
+        if texts.Slice(word, 0, text.ByteLen(prefix)) == prefix {
+            hash = texts.Slice(word, text.ByteLen(prefix), text.ByteLen(word))
+        }
+    }
+    hash
+}
+
+fn contentOf(path String) String {
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else {
+        return ""
+    }
+    texts.Lossy(data)
+}
+
+fn onVerity(sysroot String) bool {
+    const block = joinPath(sysroot, "sys/block")
+    const names = SortedNames(block)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        if texts.Slice(name, 0, 3) != "dm-" continue
+        const path = block + "/" + name + "/dm/uuid"
+        match linux.ReadRange(path, 0, linux.MaxRange()) {
+            Ok(data): {
+                const uuid = texts.Lossy(data)
+                if texts.Slice(uuid, 0, 13) == "CRYPT-VERITY-" return true
+            }
+            Err(error): {}
+        }
+    }
+    false
+}
+
+// Checks that this computer runs a verified system: a root hash on the
+// kernel command line, kernel lockdown on, and the root on dm-verity.
+fn BadgeVerified(sysroot String) Result<void, BadgeError> {
+    const cmdline = linux.ReadRange(joinPath(sysroot, "proc/cmdline"), 0, linux.MaxRange()) else {
+        return .Err(.Unverified(""))
+    }
+    const hash = lastRootHash(texts.Lossy(cmdline))
+    if text.ByteLen(hash) < 64 {
+        return .Err(.Unverified("no root hash on the kernel command line"))
+    }
+    const lockdown = contentOf(joinPath(sysroot, "sys/kernel/security/lockdown"))
+    const locked = text.Contains(lockdown, "[integrity]") ||
+        text.Contains(lockdown, "[confidentiality]")
+    if !locked return .Err(.Unverified("kernel lockdown is off"))
+    if onVerity(sysroot) return .Ok
+    .Err(.Unverified("the system is not on a verity device"))
+}
+
+// Writes a file through a temporary one beside it that takes the owner
+// and mode of the file it replaces, as the Go original's writeAtomic does.
+fn writeAtomic(path String, data bytes.Bytes, mode u32) Result<void, String> {
+    const temporary = path + ".sinty-badge"
+    const flags = linux.WriteOnlyFlag() | linux.CreateFlag() |
+        linux.TruncateFlag() | linux.NoFollowFlag()
+    const descriptor = linux.OpenFile(temporary, flags, mode) else error {
+        return .Err(PathFailure("open", temporary, error))
+    }
+    match linux.Status(path) {
+        Ok(found): {
+            match linux.Owner(path) {
+                Ok(owner): {
+                    match linux.ChangeDescriptorOwner(
+                        descriptor,
+                        widen(owner.User),
+                        widen(owner.Group)
+                    ) {
+                        Ok: {}
+                        // Go ignores a failed Chown here too.
+                        Err(error): {}
+                    }
+                }
+                Err(error): {}
+            }
+            match linux.ChangeDescriptorMode(descriptor, found.Mode & 511) {
+                Ok: {}
+                // Go ignores a failed Chmod here too.
+                Err(error): {}
+            }
+        }
+        Err(error): {}
+    }
+    const result = finishAtomic(descriptor, temporary, path, data)
+    match result {
+        Ok: .Ok
+        Err(reason): {
+            match linux.RemovePath(temporary) {
+                Ok: {}
+                // The failure that matters is the one returned.
+                Err(error): {}
+            }
+            .Err(reason)
+        }
+    }
+}
+
+fn widen(value u32) i64 {
+    i64.From(value)
+}
+
+fn finishAtomic(
+    descriptor i32,
+    temporary String,
+    path String,
+    data bytes.Bytes
+) Result<void, String> {
+    match writeAll(descriptor, temporary, data) {
+        Ok: {}
+        Err(reason): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(reason)
+        }
+    }
+    match linux.SyncDescriptor(descriptor) {
+        Ok: {}
+        Err(error): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(PathFailure("sync", temporary, error))
+        }
+    }
+    linux.CloseDescriptor(descriptor)
+    match linux.Rename(temporary, path) {
+        Ok: .Ok
+        Err(error): .Err(
+            "rename " + temporary + " " + path + ": " +
+            linux.ErrorText(linux.ErrorNumber(error))
+        )
+    }
+}
+
+fn lockAccounts(etc String) Result<i32, BadgeError> {
+    const path = joinPath(etc, ".pwd.lock")
+    const flags = linux.WriteOnlyFlag() | linux.CreateFlag()
+    const descriptor = linux.OpenFile(path, flags, 384) else error {
+        return .Err(.Failed(PathFailure("open", path, error)))
+    }
+    match linux.LockDescriptor(descriptor) {
+        Ok: .Ok(descriptor)
+        Err(error): {
+            linux.CloseDescriptor(descriptor)
+            .Err(.Failed(linux.ErrorText(linux.ErrorNumber(error))))
+        }
+    }
+}
+
+fn readLines(path String) Result<texts.List, BadgeError> {
+    var lines = texts.NewList()
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
+        match error {
+            NotFound: {
+                return .Ok(lines)
+            }
+            _: {}
+        }
+        var operation = "open"
+        if linux.ErrorNumber(error) == 21 {
+            operation = "read"
+        }
+        return .Err(.Failed(PathFailure(operation, path, error)))
+    }
+    const content = texts.Lossy(data)
+    const size = text.ByteLen(content)
+    var start u64 = 0
+    var index u64 = 0
+    while index <= size {
+        const end = index == size
+        if end || texts.ByteAt(content, index) == 10 {
+            if end && start == size break
+            var stop = index
+            if stop > start && texts.ByteAt(content, stop - 1) == 13 {
+                stop -= 1
+            }
+            lines.Append(texts.Slice(content, start, stop))
+            start = index + 1
+        }
+        index += 1
+    }
+    .Ok(lines)
+}
+
+fn cleanGecos(value String) String {
+    var out = ""
+    var at u64 = 0
+    const size = text.ByteLen(value)
+    while at < size {
+        const read = texts.RuneAt(value, at)
+        const code = read.Code
+        const kept = code != 58 && code != 10 && code != 44 && code >= 32
+        if kept {
+            out += texts.Slice(value, at, at + read.Width)
+        }
+        at += read.Width
+    }
+    out
+}
+
+fn tableEntry(table String, gecos String) String {
+    const id = format.U64(BadgeID())
+    if table == "passwd" {
+        return BadgeUser() + ":x:" + id + ":" + id + ":" + gecos + ":" +
+            BadgeHome() + ":" + BadgeShell()
+    }
+    if table == "group" return BadgeUser() + ":x:" + id + ":"
+    BadgeUser() + ":*:1::::::"
+}
+
+fn tableMode(table String) u32 {
+    if table == "shadow" return 384
+    420
+}
+
+fn tableNames() texts.List {
+    var names = texts.NewList()
+    names.Append("passwd")
+    names.Append("group")
+    names.Append("shadow")
+    names
+}
+
+fn idTaken(etc String) Result<bool, BadgeError> {
+    const id = format.U64(BadgeID())
+    const names = tableNames()
+    var table = 0
+    while table < names.Len() {
+        const name = names.At(table)
+        table += 1
+        const lines = readLines(joinPath(etc, name)) else error {
+            return .Err(error)
+        }
+        var index = 0
+        while index < lines.Len() {
+            const fields = texts.Split(lines.At(index), 58)
+            index += 1
+            if fields.At(0) == BadgeUser() continue
+            if name != "shadow" && fields.Len() > 2 && fields.At(2) == id {
+                return .Ok(true)
+            }
+        }
+    }
+    .Ok(false)
+}
+
+fn withoutBadge(lines texts.List) texts.List {
+    var kept = texts.NewList()
+    const prefix = BadgeUser() + ":"
+    var index = 0
+    while index < lines.Len() {
+        const line = lines.At(index)
+        index += 1
+        if texts.Slice(line, 0, text.ByteLen(prefix)) == prefix continue
+        kept.Append(text.Copy(line))
+    }
+    kept
+}
+
+// Adds the badge account for an owner to passwd, group and shadow under
+// a lock, replacing an earlier one.
+fn AddBadgeAccount(etc String, owner String) Result<void, BadgeError> {
+    const lock = lockAccounts(etc) else error {
+        return .Err(error)
+    }
+    const result = addLocked(etc, owner)
+    linux.CloseDescriptor(lock)
+    result
+}
+
+fn addLocked(etc String, owner String) Result<void, BadgeError> {
+    const taken = idTaken(etc) else error {
+        return .Err(error)
+    }
+    if taken return .Err(.Taken)
+    const names = tableNames()
+    var table = 0
+    while table < names.Len() {
+        const name = names.At(table)
+        table += 1
+        const path = joinPath(etc, name)
+        const lines = readLines(path) else error {
+            return .Err(error)
+        }
+        var kept = withoutBadge(lines)
+        kept.Append(tableEntry(name, cleanGecos(owner)))
+        const body = texts.Join(kept, "\n") + "\n"
+        writeAtomic(path, bytes.FromText(body), tableMode(name)) else reason {
+            return .Err(.Failed(reason))
+        }
+    }
+    .Ok
+}
+
+// Removes the badge account from passwd, group and shadow under a lock.
+fn RemoveBadgeAccount(etc String) Result<void, BadgeError> {
+    const lock = lockAccounts(etc) else error {
+        return .Err(error)
+    }
+    const result = removeLocked(etc)
+    linux.CloseDescriptor(lock)
+    result
+}
+
+fn removeLocked(etc String) Result<void, BadgeError> {
+    const names = tableNames()
+    var table = 0
+    while table < names.Len() {
+        const name = names.At(table)
+        table += 1
+        const path = joinPath(etc, name)
+        const lines = readLines(path) else error {
+            return .Err(error)
+        }
+        const kept = withoutBadge(lines)
+        if kept.Len() == lines.Len() continue
+        var body = texts.Join(kept, "\n")
+        if kept.Len() > 0 {
+            body += "\n"
+        }
+        writeAtomic(path, bytes.FromText(body), tableMode(name)) else reason {
+            return .Err(.Failed(reason))
+        }
+    }
+    .Ok
+}
+
+// Writes a new random ticket to a file only root reads and returns it.
+fn NewTicket(path String) Result<String, BadgeError> {
+    const raw = crypto.Random(32) else {
+        return .Err(.Failed("crypto/rand: failed to read random data"))
+    }
+    const ticket = texts.Hex(raw)
+    MakeAll(parentOf(path), 448) else reason {
+        return .Err(.Failed(reason))
+    }
+    writeAtomic(path, bytes.FromText(ticket + "\n"), 384) else reason {
+        return .Err(.Failed(reason))
+    }
+    .Ok(ticket)
+}
+
+fn wholeNumber(value String) Option<u64> {
+    const size = text.ByteLen(value)
+    if size == 0 return .None
+    var out u64 = 0
+    var index u64 = 0
+    while index < size {
+        const code = texts.ByteAt(value, index)
+        if code < 48 || code > 57 return .None
+        out = out * 10 + (code - 48)
+        index += 1
+    }
+    .Some(out)
+}
+
+// Reads the real user id from the status file of a process.
+fn realUser(path String) String {
+    const lines = texts.Split(contentOf(path), 10)
+    var line = 0
+    while line < lines.Len() {
+        const fields = texts.Fields(lines.At(line))
+        line += 1
+        if fields.Len() >= 2 && fields.At(0) == "Uid:" return text.Copy(fields.At(1))
+    }
+    ""
+}
+
+// Lists, in the order of their names, the processes in a proc directory
+// whose real user id is the one given.
+fn ProcessesOf(proc String, user u64) texts.List {
+    var out = texts.NewList()
+    const want = format.U64(user)
+    const names = SortedNames(proc)
+    var index = 0
+    while index < names.Len() {
+        const name = names.At(index)
+        index += 1
+        match wholeNumber(name) {
+            Some(number): {
+                if realUser(proc + "/" + name + "/status") == want {
+                    out.Append(text.Copy(name))
+                }
+            }
+            None: {}
+        }
+    }
+    out
+}
+
+// Mounts a directory again at another place with the files of one user
+// and group on the disk shown as another user and group, nosuid and
+// nodev, failing in the words of the Go original.
+fn MountMappedHome(
+    source String,
+    target String,
+    diskUser u32,
+    diskGroup u32,
+    user u32,
+    group u32
+) Result<void, String> {
+    match linux.MountMapped(source, target, diskUser, diskGroup, user, group) {
+        Ok: .Ok
+        Err(failure): {
+            const reason = linux.ErrorText(failure.Code)
+            match failure.Step {
+                Namespace: .Err("fork/exec /proc/self/exe: " + reason)
+                OpenNamespace: .Err("open user namespace: " + reason)
+                OpenTree: .Err("open_tree " + source + ": " + reason)
+                Idmap: .Err("idmap " + source + ": " + reason)
+                Move: .Err("move mount to " + target + ": " + reason)
+            }
+        }
+    }
+}

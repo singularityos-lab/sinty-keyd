@@ -1,0 +1,187 @@
+package sinty.key
+
+import linux
+import std.bytes
+import std.text
+import texts
+
+fn bigContent() String {
+    var out = ""
+    var count = 0
+    while count < 20000 {
+        out += "0123456789abcdef"
+        count += 1
+    }
+    out
+}
+
+fn backupTree(name String) String {
+    const tree = freshRoot(name) + "/tree"
+    putFile(tree + "/notes.txt", "hello")
+    linux.ChangeMode(tree + "/notes.txt", 384) else {
+        panic("chmod")
+    }
+    putFile(tree + "/Photos/2026/big.raw", bigContent())
+    linux.SymbolicLink("notes.txt", tree + "/latest") else {
+        panic("symlink")
+    }
+    tree
+}
+
+fn masterKey() own bytes.Bytes {
+    const made = Random(32) else {
+        panic("random")
+    }
+    made
+}
+
+fn writeBackupFile(path String, tree String, recovery String, master bytes.Bytes) void {
+    const flags = linux.WriteOnlyFlag() | linux.CreateFlag() |
+        linux.TruncateFlag()
+    const descriptor = linux.OpenFile(path, flags, 384) else {
+        panic("open the backup")
+    }
+    WriteBackup(descriptor, "abc", recovery, master, tree) else reason {
+        panic(reason)
+    }
+    linux.CloseDescriptor(descriptor)
+}
+
+fn backupSays(path String, code String, out String) String {
+    const descriptor = linux.OpenFile(path, linux.ReadOnlyFlag(), 0) else {
+        panic("open the backup")
+    }
+    const opened = OpenBackup(descriptor, code) else error {
+        linux.CloseDescriptor(descriptor)
+        return "open: " + DescribeBackup(error)
+    }
+    var backup = opened
+    const said = "id " + backup.Meta.ID + " master " + texts.Hex(backup.Master)
+    const result = ExtractBackup(&backup.Stream, out)
+    linux.CloseDescriptor(descriptor)
+    match result {
+        Ok: said
+        Err(error): "extract: " + DescribeBackup(error)
+    }
+}
+
+fn sameTree(out String) bool {
+    const link = linux.ReadLink(out + "/latest") else {
+        return false
+    }
+    fileText(out + "/notes.txt") == "hello" &&
+        fileText(out + "/Photos/2026/big.raw") == bigContent() &&
+        link == "notes.txt"
+}
+
+fn backupBytes(path String) own bytes.Bytes {
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else {
+        panic("read the backup")
+    }
+    data
+}
+
+fn holds(data bytes.Bytes, needle String) bool {
+    text.Contains(texts.Hex(data), texts.Hex(bytes.FromText(needle)))
+}
+
+test "a backup brings the files back with the recovery code" {
+    const tree = backupTree("backup-round")
+    const master = masterKey()
+    const code = RecoveryCode() else {
+        panic("code")
+    }
+    const wrapped = Wrap(master, NormalizeCode(code)) else {
+        panic("wrap")
+    }
+    const path = "testdata/run-backup-round/key.bak"
+    writeBackupFile(path, tree, texts.Hex(wrapped), master)
+    const data = backupBytes(path)
+    expect(!holds(data, "hello") && !holds(data, "0123456789abcdef0123"))
+    const out = "testdata/run-backup-round/out"
+    const said = backupSays(path, code, out)
+    expect(said == "id abc master " + texts.Hex(master))
+    expect(sameTree(out))
+    const wrong = backupSays(path, "AAAA-AAAA-AAAA-AAAA", out + "-wrong")
+    expect(wrong == "open: wrong recovery code")
+}
+
+fn damagedCopy(source String, path String, flip bool) void {
+    const data = backupBytes(source)
+    const size = byteCount(data)
+    var out = newBuilder(size)
+    var index u64 = 0
+    var stop = size
+    if !flip {
+        stop = size - 200
+    }
+    while index < stop {
+        const read = data.At(index) else {
+            panic("read")
+        }
+        var code = read
+        if flip && index == size / 2 {
+            code = read ^ 1
+        }
+        out.WriteByte(code) else {
+            panic("write")
+        }
+        index += 1
+    }
+    WriteFileMode(path, finished(&out), 384) else reason {
+        panic(reason)
+    }
+}
+
+test "a damaged backup is refused as damaged" {
+    const tree = backupTree("backup-damage")
+    const master = masterKey()
+    const code = RecoveryCode() else {
+        panic("code")
+    }
+    const wrapped = Wrap(master, NormalizeCode(code)) else {
+        panic("wrap")
+    }
+    const base = "testdata/run-backup-damage/"
+    writeBackupFile(base + "key.bak", tree, texts.Hex(wrapped), master)
+    damagedCopy(base + "key.bak", base + "flipped.bak", true)
+    damagedCopy(base + "key.bak", base + "truncated.bak", false)
+    const damaged = "extract: the backup is damaged or was changed"
+    expect(backupSays(base + "flipped.bak", code, base + "a") == damaged)
+    expect(backupSays(base + "truncated.bak", code, base + "b") == damaged)
+    putFile(base + "nope.bak", "nope")
+    const refused = backupSays(base + "nope.bak", code, base + "c")
+    expect(refused == "open: not a Sinty Key backup")
+}
+
+test "a backup made by the Go original opens here" {
+    const out = freshRoot("backup-go") + "/out"
+    const code = "0123456789ABCDEFGHJKMNPQRS"
+    const said = backupSays("testdata/go/backup.bak", code, out)
+    var master = ""
+    var count = 0
+    while count < 32 {
+        master += "42"
+        count += 1
+    }
+    expect(said == "id go-made master " + master)
+    expect(sameTree(out))
+}
+
+test "a backup made here is left for the Go original to open" {
+    const tree = backupTree("backup-cross")
+    const master = texts.FromHex(
+        "4343434343434343434343434343434343434343434343434343434343434343"
+    ) else {
+        panic("hex")
+    }
+    const wrapped = Wrap(master, NormalizeCode("0123456789ABCDEFGHJKMNPQRS")) else {
+        panic("wrap")
+    }
+    writeBackupFile(
+        "testdata/out-backup.bak",
+        tree,
+        texts.Hex(wrapped),
+        master
+    )
+}

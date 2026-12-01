@@ -1,0 +1,86 @@
+package sinty.key
+
+import fido2
+import std.text
+
+// Tells why something asked of a Key did not happen.
+enum KeyError {
+    // The drive is already a Key.
+    Exists
+    // The PIN is wrong.
+    WrongPIN
+    // The recovery code is wrong.
+    WrongCode
+    // The Key is an older copy.
+    Copy
+    // The PIN is too short.
+    ShortPIN
+    // The computer is not remembered by the Key.
+    NotRemembered
+    // The Key needs one of its security keys.
+    FactorRequired
+    // The security key is not registered with the Key.
+    UnknownFactor
+    // The security key is already registered with the Key.
+    FactorExists
+    // The Key holds the most security keys it can.
+    TooManyFactors
+    // There is no such security key on the Key.
+    NoFactor
+    // A security key needs a short name.
+    NameNeeded
+    // The key file could not be read or written.
+    File(error FileError)
+    // A key could not be wrapped or unwrapped.
+    Seal(error SealError)
+    // The TPM failed.
+    TPM(error TPMError)
+    // A security key failed.
+    Device(error fido2.Error)
+    // Anything else, in words.
+    Failed(reason String)
+}
+
+// Says in words what went wrong, as the Go original says it.
+fn Describe(error KeyError) String {
+    match error {
+        Exists: "this drive is already a Sinty Key"
+        WrongPIN: "wrong PIN"
+        WrongCode: "wrong recovery code"
+        Copy: "this Key is an older copy; unlock it with the recovery code"
+        ShortPIN: "the PIN is too short"
+        NotRemembered: "this computer is not remembered by the Key"
+        FactorRequired: "this Key needs one of its security keys"
+        UnknownFactor: "this security key is not registered with the Key"
+        FactorExists: "this security key is already registered with the Key"
+        TooManyFactors: "this Key already has the most security keys it can hold"
+        NoFactor: "no such security key on this Key"
+        NameNeeded: "a security key needs a short name"
+        File(problem): DescribeFile(problem)
+        Seal(problem): DescribeSeal(problem)
+        TPM(problem): DescribeTPM(problem)
+        Device(problem): fido2.Describe(problem)
+        Failed(reason): text.Copy(reason)
+    }
+}
+
+fn lacksCredential(error KeyError) bool {
+    match error {
+        Device(problem): noCredential(problem)
+        _: false
+    }
+}
+
+fn holdsExcluded(error KeyError) bool {
+    match error {
+        Device(problem): excluded(problem)
+        _: false
+    }
+}
+
+fn isNoKey(error FileError) bool {
+    match error {
+        NoKey: true
+        _: false
+    }
+}
