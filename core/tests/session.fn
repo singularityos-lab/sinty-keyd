@@ -1,0 +1,129 @@
+package sinty.key
+
+import linux
+import std.text
+import texts
+
+fn badgeSystem(name String) drives {
+    const place = drivesFor("badge-" + name)
+    const etc = place.sys + "/etc"
+    MakeAll(etc, 493) else reason {
+        panic(reason)
+    }
+    writeMode(etc + "/passwd", bytesOf("root:x:0:0:root:/root:/bin/bash\n"), 420)
+    writeMode(etc + "/group", bytesOf("root:x:0:\n"), 420)
+    writeMode(etc + "/shadow", bytesOf("root:!:1::::::\n"), 384)
+    place
+}
+
+fn hasAccount(place drives) bool {
+    text.Contains(fileText(place.sys + "/etc/passwd"), BadgeUser() + ":")
+}
+
+fn badgeOpened(result Result<BadgeTicket, Failure>) BadgeTicket {
+    match result {
+        Ok(ticket): BadgeTicket {
+            User = text.Copy(ticket.User)
+            Ticket = text.Copy(ticket.Ticket)
+        }
+        Err(problem): panic(problem.Name + ": " + problem.Text)
+    }
+}
+
+fn badgeRefusal(result Result<BadgeTicket, Failure>) String {
+    match result {
+        Ok(ticket): ""
+        Err(problem): text.Copy(problem.Name)
+    }
+}
+
+test "a badge session opens and ends" {
+    const place = badgeSystem("opens")
+    var keys = NewSoftKeys()
+    var daemon = scannerFor(place)
+    daemon.Scan()
+    const opened = badgeOpened(daemon.Badge(&keys, 0, "/dev/sdb1", "482915"))
+    expect(opened.User == BadgeUser() && text.ByteLen(opened.Ticket) == 64)
+    const ticket = texts.TrimSpace(fileText(place.sys + "/run/sinty-badge/ticket"))
+    expect(ticket == opened.Ticket)
+    expect(hasAccount(place))
+    const passwd = fileText(place.sys + "/etc/passwd")
+    expect(text.Contains(passwd, ":alex:" + BadgeHome() + ":"))
+    const root = daemon.badgeRoot()
+    const maps = stateLines(place.state + "/maps")
+    expect(maps.Len() == 1)
+    const call = texts.Split(maps.At(0), 9)
+    expect(call.At(0) == root + "/Data/Home")
+    expect(call.At(1) == place.sys + BadgeHome() && call.At(2) == "61000")
+    expect(StateValue(place.state + "/mounts", root) != "")
+    expect(daemon.BadgeKey() != "")
+    expect(badgeRefusal(daemon.Badge(&keys, 0, "/dev/sdb1", "482915")) == "Busy")
+    expect(failureName(daemon.endBadge(false)) == "")
+    expect(!hasAccount(place))
+    expect(StateValue(place.state + "/mounts", root) == "")
+    match linux.Status(place.sys + "/run/sinty-badge/ticket") {
+        Ok(found): expect(false)
+        Err(error): expect(true)
+    }
+    expect(failureName(daemon.endBadge(false)) == "Failed")
+}
+
+test "a badge session is refused when it must be" {
+    const place = badgeSystem("refused")
+    var keys = NewSoftKeys()
+    var daemon = scannerFor(place)
+    daemon.Scan()
+    match SetBadgeAllowed(daemon.config.BadgePolicy, false) {
+        Ok: {}
+        Err(error): panic(DescribeBadge(error))
+    }
+    expect(badgeRefusal(daemon.Badge(&keys, 0, "/dev/sdb1", "482915")) == "Disabled")
+    match SetBadgeAllowed(daemon.config.BadgePolicy, true) {
+        Ok: {}
+        Err(error): panic(DescribeBadge(error))
+    }
+    writeMode(place.state + "/unverified", bytesOf(""), 384)
+    expect(badgeRefusal(daemon.Badge(&keys, 0, "/dev/sdb1", "482915")) == "Unverified")
+    must(linux.RemovePath(place.state + "/unverified"), "remove")
+    expect(badgeRefusal(daemon.Badge(&keys, 0, "/dev/sdb1", "000000")) == "WrongPin")
+    expect(!hasAccount(place) && mountCount(place) == 0 && daemon.BadgeKey() == "")
+    expect(badgeRefusal(daemon.Badge(&keys, 0, "/dev/sdc1", "482915")) == "Unknown")
+}
+
+test "a badge session ends when its Key stays away" {
+    const place = badgeSystem("removed")
+    var keys = NewSoftKeys()
+    var daemon = scannerFor(place)
+    daemon.Scan()
+    const opened = badgeOpened(daemon.Badge(&keys, 0, "/dev/sdb1", "482915"))
+    expect(opened.User == BadgeUser())
+    daemon.present = noPresentKeys()
+    daemon.watchBadge()
+    expect(daemon.session.removed && daemon.Deadline() > 0)
+    expect(hasAccount(place))
+    linux.Pause(80)
+    expect(daemon.Deadline() == 0)
+    daemon.Due()
+    expect(daemon.BadgeKey() == "" && !hasAccount(place) && mountCount(place) == 0)
+}
+
+test "a badge session goes on when its Key comes back" {
+    const place = badgeSystem("returned")
+    var keys = NewSoftKeys()
+    var daemon = scannerFor(place)
+    daemon.config.BadgeGrace = 3600000
+    daemon.Scan()
+    const opened = badgeOpened(daemon.Badge(&keys, 0, "/dev/sdb1", "482915"))
+    expect(opened.User == BadgeUser())
+    const present = daemon.Present()
+    daemon.present = noPresentKeys()
+    daemon.watchBadge()
+    daemon.present = present
+    expect(failureName(daemon.ResumeBadge(&keys, 0, "000000")) != "")
+    expect(failureName(daemon.ResumeBadge(&keys, 0, "482915")) == "")
+    expect(daemon.BadgeKey() != "" && !daemon.session.removed)
+    expect(daemon.Deadline() < 0)
+    expect(stateLines(place.state + "/maps").Len() >= 2)
+    expect(hasAccount(place))
+    expect(failureName(daemon.endBadge(false)) == "")
+}

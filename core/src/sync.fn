@@ -1,0 +1,494 @@
+package sinty.key
+
+import gojson
+import linux
+import std.bytes
+import std.fs
+import std.text
+import texts
+
+// Names the direction of a sync that finds nothing to do.
+fn SyncNone() String {
+    ""
+}
+
+// Names the sync that brings a startup Key up to this computer.
+fn SyncKey() String {
+    "key"
+}
+
+// Names the sync that brings this computer up to a startup Key.
+fn SyncComputer() String {
+    "computer"
+}
+
+fn notStartup() Failure {
+    failed("this drive is not a startup Sinty Key")
+}
+
+fn noSync() Failure {
+    failed("the Key and this computer have nothing to give each other")
+}
+
+// The partitions of a startup Key.
+struct StartupDrive {
+    // Names the partition with the system and its data.
+    Data String
+    // Names the EFI system partition.
+    ESP String
+}
+
+// What a startup Key and this computer run, and which one can update the
+// other.
+struct StartupState {
+    // Names the direction a sync can go, or nothing.
+    Direction String
+    // Names the version on the Key.
+    KeyVersion String
+    // Names the version on this computer.
+    PCVersion String
+}
+
+// Where a startup Key is mounted while a sync reads or writes it.
+struct StartupMounts {
+    // Names the mount point of the data partition.
+    Data String
+    // Names the mount point of the EFI system partition.
+    ESP String
+}
+
+fn rootfsType() String {
+    "struct { Current string \"json:\\\"current\\\"\" }"
+}
+
+fn walType() String {
+    "struct { RootFS struct { Current string \"json:\\\"current\\\"\" } " +
+        "\"json:\\\"rootfs\\\"\" }"
+}
+
+// Reads the version a deployment journal says is installed, as the Go
+// original's walVersion.
+fn WalVersion(path String) Result<String, String> {
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
+        return .Err(PathFailure("open", path, error))
+    }
+    const made = gojson.NewDecoder(data) else reason {
+        return .Err(reason)
+    }
+    var decoder = made
+    var current = ""
+    const top = gojson.Top(walType())
+    match decoder.Object(decoder.Root(), top) {
+        Some(found): {
+            var members = found
+            while members.Next(decoder) {
+                if !gojson.Named(members.Key, "rootfs") continue
+                const into = gojson.Field("", "rootfs", rootfsType())
+                match decoder.Object(members.Value, into) {
+                    Some(inner): {
+                        var fields = inner
+                        while fields.Next(decoder) {
+                            if !gojson.Named(fields.Key, "current") continue
+                            const field = gojson.Field("", "rootfs.current", "string")
+                            match decoder.Text(fields.Value, field) {
+                                Some(read): {
+                                    current = read
+                                }
+                                None: {}
+                            }
+                        }
+                    }
+                    None: {}
+                }
+            }
+        }
+        None: {}
+    }
+    decoder.Finish() else reason {
+        return .Err(reason)
+    }
+    if current == "" || text.Contains(current, "/") ||
+        text.Contains(current, "\\") {
+        return .Err(path + ": no installed version")
+    }
+    .Ok(current)
+}
+
+// Reads the number a version ends with, as the Go original's versionNum;
+// a version without one is an error.
+fn VersionNumber(version String) Result<i64, String> {
+    const size = text.ByteLen(version)
+    var start = size
+    while start > 0 {
+        const code = text.ByteAt(version, start - 1) else {
+            return .Err("no number")
+        }
+        if code < 48 || code > 57 break
+        start -= 1
+    }
+    if start == size return .Err("no number")
+    const digits = texts.Slice(version, start, size)
+    const number = ParseUnsigned(digits, 10, 63) else {
+        return .Err("no number")
+    }
+    const signed = i64.From(number) else {
+        return .Err("no number")
+    }
+    .Ok(signed)
+}
+
+fn pathExists(path String) bool {
+    match linux.Status(path) {
+        Ok(found): true
+        Err(error): false
+    }
+}
+
+fn hasAnchor(rootfs String, version String) bool {
+    const names = texts.Fields(
+        "manifest.json manifest.json.sig signing-cert.json " +
+        "signing-cert.json.sig"
+    )
+    var index = 0
+    while index < names.Len() {
+        const path = join(rootfs, "release/" + version + "/" + names.At(index))
+        index += 1
+        if !pathExists(path) return false
+    }
+    true
+}
+
+fn littleEndian(data bytes.Bytes, offset u64, count u64) Result<u64, String> {
+    var value u64 = 0
+    var index = count
+    while index > 0 {
+        index -= 1
+        const byte = data.At(offset + index) else {
+            return .Err("short")
+        }
+        value = value * 256 + byte
+    }
+    .Ok(value)
+}
+
+// Names the architecture a PE image is built for, or nothing.
+fn PEArchitecture(path String) String {
+    const head = linux.ReadRange(path, 0, 64) else {
+        return ""
+    }
+    const size = head.Len() else {
+        return ""
+    }
+    if size < 64 return ""
+    const first = head.At(0) else {
+        return ""
+    }
+    const second = head.At(1) else {
+        return ""
+    }
+    if first != 77 || second != 90 return ""
+    const offset = littleEndian(head, 60, 4) else {
+        return ""
+    }
+    const signature = linux.ReadRange(path, offset, 6) else {
+        return ""
+    }
+    const read = signature.Len() else {
+        return ""
+    }
+    if read < 6 return ""
+    const magic = littleEndian(signature, 0, 4) else {
+        return ""
+    }
+    if magic != 17744 return ""
+    const machine = littleEndian(signature, 4, 2) else {
+        return ""
+    }
+    if machine == 34404 return "x86_64"
+    if machine == 43620 return "aarch64"
+    ""
+}
+
+fn manifestArchitecture(path String) Option<String> {
+    const data = linux.ReadRange(path, 0, linux.MaxRange()) else {
+        return .None
+    }
+    const made = gojson.NewDecoder(data) else {
+        return .None
+    }
+    var decoder = made
+    var architecture = ""
+    const top = gojson.Top("struct { Arch string \"json:\\\"arch\\\"\" }")
+    match decoder.Object(decoder.Root(), top) {
+        Some(found): {
+            var members = found
+            while members.Next(decoder) {
+                if !gojson.Named(members.Key, "arch") continue
+                const field = gojson.Field("", "arch", "string")
+                match decoder.Text(members.Value, field) {
+                    Some(read): {
+                        architecture = read
+                    }
+                    None: {}
+                }
+            }
+        }
+        None: {}
+    }
+    match decoder.Finish() {
+        Ok: {}
+        Err(reason): {
+            return .None
+        }
+    }
+    if architecture == "" return .Some("x86_64")
+    .Some(architecture)
+}
+
+fn releaseArchitecture(rootfs String, esp String, version String) String {
+    const manifest = join(rootfs, "release/" + version + "/manifest.json")
+    match manifestArchitecture(manifest) {
+        Some(found): found
+        None: PEArchitecture(join(esp, "EFI/atom/kernelcache-active.efi"))
+    }
+}
+
+methods Service {
+    // Finds the partitions of a startup Key on a removable drive.
+    fn StartupDriveOf(self, device String) Result<StartupDrive, Failure> {
+        const disk = baseName(device)
+        if disk == "" || text.Contains(disk, "/") || text.Contains(disk, ".") {
+            return .Err(notStartup())
+        }
+        if !self.removable(disk) return .Err(notStartup())
+        var data = ""
+        const parts = self.partitions(disk)
+        var index = 0
+        while index < parts.Len() {
+            if self.partLabel(parts.At(index)) == "atom-data" {
+                data = text.Copy(parts.At(index))
+            }
+            index += 1
+        }
+        const esp = PartName(disk, 1)
+        if data == "" || data == esp return .Err(notStartup())
+        .Ok(StartupDrive { Data = data ESP = esp })
+    }
+
+    fn startupPlace(self) String {
+        join(self.config.PeekDir, "startup")
+    }
+
+    fn unmountStartup(&self) void {
+        const base = self.startupPlace()
+        // Nothing may be mounted there.
+        discard self.mounter.Unmount(join(base, "esp"))
+        // Nothing may be mounted there.
+        discard self.mounter.Unmount(join(base, "data"))
+    }
+
+    // Mounts the partitions of a startup Key in a private place; a Scan
+    // leaves them alone until `EndStartup`.
+    fn MountStartup(&self, drive StartupDrive, readOnly bool) Result<StartupMounts, Failure> {
+        const base = self.startupPlace()
+        const data = join(base, "data")
+        const esp = join(base, "esp")
+        MakeAll(data, 448) else reason {
+            return .Err(failed(reason))
+        }
+        MakeAll(esp, 448) else reason {
+            return .Err(failed(reason))
+        }
+        self.unmountStartup()
+        self.syncing = true
+        const dataNode = join(self.config.SysRoot, "dev/" + drive.Data)
+        match self.mounter.Mount(dataNode, data, "", readOnly) {
+            Ok: {}
+            Err(problem): {
+                self.syncing = false
+                return .Err(failed(problem.Text))
+            }
+        }
+        const espNode = join(self.config.SysRoot, "dev/" + drive.ESP)
+        match self.mounter.Mount(espNode, esp, "", readOnly) {
+            Ok: {}
+            Err(problem): {
+                // Nothing more can be done about a mount that stays.
+                discard self.mounter.Unmount(data)
+                self.syncing = false
+                return .Err(failed(problem.Text))
+            }
+        }
+        .Ok(StartupMounts { Data = data ESP = esp })
+    }
+
+    // Unmounts what `MountStartup` mounted.
+    fn EndStartup(&self) void {
+        self.unmountStartup()
+        self.syncing = false
+    }
+
+    // Marks whether a sync of a startup Key runs, so a Scan leaves its
+    // mounts alone.
+    fn SetSyncing(&self, on bool) void {
+        self.syncing = on
+    }
+
+    fn localRootfs(self) String {
+        join(self.config.SysRoot, "boot/rootfs")
+    }
+
+    // Compares the versions on a mounted startup Key and on this computer.
+    fn SyncState(self, mounts StartupMounts) Result<StartupState, Failure> {
+        const keyRootfs = join(mounts.Data, "boot/rootfs")
+        const keyVersion = WalVersion(join(keyRootfs, "deployment.json")) else reason {
+            return .Err(failed(reason))
+        }
+        const local = self.localRootfs()
+        const pcVersion = WalVersion(join(local, "deployment.json")) else reason {
+            return .Err(failed(reason))
+        }
+        var state = StartupState {
+            Direction = SyncNone()
+            KeyVersion = keyVersion
+            PCVersion = pcVersion
+        }
+        const architecture = releaseArchitecture(keyRootfs, mounts.ESP, state.KeyVersion)
+        if architecture != LocalArchitecture() return .Ok(state)
+        const keyNumber = VersionNumber(state.KeyVersion) else {
+            return .Ok(state)
+        }
+        const pcNumber = VersionNumber(state.PCVersion) else {
+            return .Ok(state)
+        }
+        if keyNumber < pcNumber && hasAnchor(local, state.PCVersion) {
+            state.Direction = SyncKey()
+        }
+        if keyNumber > pcNumber && hasAnchor(keyRootfs, state.KeyVersion) {
+            state.Direction = SyncComputer()
+        }
+        .Ok(state)
+    }
+
+    // Tells which way a startup Key and this computer can be brought
+    // together, and their versions.
+    fn StartupSync(&self, caller i64, device String) Result<StartupState, Failure> {
+        const person = self.caller(caller) else problem {
+            return .Err(problem)
+        }
+        const drive = self.StartupDriveOf(device) else problem {
+            return .Err(problem)
+        }
+        const mounts = self.MountStartup(drive, true) else problem {
+            return .Err(problem)
+        }
+        const state = self.SyncState(mounts)
+        self.EndStartup()
+        state
+    }
+
+    fn exportDirectory(self) Result<String, Failure> {
+        const raw = bytes.Random(8) else {
+            return .Err(failed("reading random bytes failed"))
+        }
+        const directory = join(self.config.CacheDir, "export-" + texts.Hex(raw))
+        MakeAll(self.config.CacheDir, 448) else reason {
+            return .Err(failed(reason))
+        }
+        .Ok(directory)
+    }
+
+    fn updated(self, arguments String) Step {
+        Step {
+            From = 0
+            Span = 100
+            Arguments = self.config.Updated + "\0" + arguments
+            Files = false
+        }
+    }
+
+    // Brings a startup Key and this computer together in the direction
+    // wanted, through the updater. This is the long part of
+    // UpdateStartupKey and UpdateFromStartupKey.
+    fn SyncStartup(
+        &self,
+        &progress DriveProgress,
+        device String,
+        wanted String
+    ) Result<void, Failure> {
+        const drive = self.StartupDriveOf(device) else problem {
+            return .Err(problem)
+        }
+        const mounts = self.MountStartup(drive, wanted == SyncComputer()) else problem {
+            return .Err(problem)
+        }
+        const result = self.syncMounted(&progress, device, wanted, mounts)
+        self.EndStartup()
+        result
+    }
+
+    fn syncMounted(
+        self,
+        &progress DriveProgress,
+        device String,
+        wanted String,
+        mounts StartupMounts
+    ) Result<void, Failure> {
+        const state = self.SyncState(mounts) else problem {
+            return .Err(problem)
+        }
+        if state.Direction != wanted return .Err(noSync())
+        const out = self.exportDirectory() else problem {
+            return .Err(problem)
+        }
+        const result = self.runSync(&progress, device, wanted, mounts, out)
+        // The Go original drops a failure to remove the export.
+        discard fs.RemoveTree(out, 65536, 64)
+        result
+    }
+
+    fn runSync(
+        self,
+        &progress DriveProgress,
+        device String,
+        wanted String,
+        mounts StartupMounts,
+        out String
+    ) Result<void, Failure> {
+        const keyRootfs = join(mounts.Data, "boot/rootfs")
+        const keyESP = join(mounts.ESP, "EFI/atom")
+        const wal = join(keyRootfs, "deployment.json")
+        var quiet = NewNoDriveProgress()
+        progress.Report(device, 0)
+        if wanted == SyncKey() {
+            const exporting = self.updated("export-release\0--out\0" + out + "\0")
+            RunStep(&quiet, device, exporting) else reason {
+                return .Err(DriveFailure(failed(reason)))
+            }
+            const lock = join(self.config.CacheDir, "startup-stage.lock")
+            const staging = self.updated(
+                "stage-from\0--target\0--from\0" + out + "\0--wal\0" + wal +
+                "\0--rootfs-dir\0" + keyRootfs + "\0--esp-dir\0" + keyESP +
+                "\0--stage-lock\0" + lock + "\0"
+            )
+            RunStep(&progress, device, staging) else reason {
+                return .Err(DriveFailure(failed(reason)))
+            }
+            progress.Report(device, 100)
+            return .Ok
+        }
+        const exporting = self.updated(
+            "export-release\0--out\0" + out + "\0--wal\0" + wal +
+            "\0--rootfs-dir\0" + keyRootfs + "\0--esp-dir\0" + keyESP + "\0"
+        )
+        RunStep(&quiet, device, exporting) else reason {
+            return .Err(DriveFailure(failed(reason)))
+        }
+        const staging = self.updated("stage-from\0--from\0" + out + "\0")
+        RunStep(&progress, device, staging) else reason {
+            return .Err(DriveFailure(failed(reason)))
+        }
+        progress.Report(device, 100)
+        .Ok
+    }
+}

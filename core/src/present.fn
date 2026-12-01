@@ -318,7 +318,9 @@ methods Service {
             None: mounted.at("")
         }
         if root == "" {
-            const made = self.mountFor(person, username, name, id) else problem {
+            const device = join(self.config.SysRoot, "dev/" + name)
+            const label = "Sinty Key " + shortID(id)
+            const made = self.mountFor(person, username, device, label) else problem {
                 return .Err(problem)
             }
             root = made
@@ -335,8 +337,8 @@ methods Service {
         &self,
         person users.User,
         username String,
-        name String,
-        id String
+        device String,
+        label String
     ) Result<String, Failure> {
         const base = join(self.config.SysRoot, "run/media/" + username)
         MakeAll(base, 488) else reason {
@@ -346,17 +348,12 @@ methods Service {
         const user = atoiOrZero(person.Uid)
         // The Go original drops a failure to hand the directory over.
         discard linux.ChangeOwner(base, 0, group)
-        var cut = text.ByteLen(id)
-        if cut > 6 {
-            cut = 6
-        }
-        const root = join(base, "Sinty Key " + texts.Slice(id, 0, cut))
+        const root = join(base, label)
         MakeAll(root, 448) else reason {
             return .Err(failed(reason))
         }
         const options = "uid=" + format.I64(user) + ",gid=" +
             format.I64(group) + ",fmask=0077,dmask=0077"
-        const device = join(self.config.SysRoot, "dev/" + name)
         match self.mounter.Mount(device, root, options, false) {
             Ok: {}
             Err(problem): {
@@ -384,4 +381,12 @@ fn atoiOrZero(value String) i64 {
         return 0
     }
     number
+}
+
+fn shortID(id String) String {
+    var cut = text.ByteLen(id)
+    if cut > 6 {
+        cut = 6
+    }
+    texts.Slice(id, 0, cut)
 }

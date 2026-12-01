@@ -1,0 +1,220 @@
+package sinty.key
+
+import linux
+import std.format
+import std.text
+import texts
+
+struct heard implements DriveProgress {
+    devices texts.List
+    values texts.List
+
+    fn Report(&self, device String, percent u32) void {
+        self.devices.Append(text.Copy(device))
+        self.values.Append(format.U32(percent))
+    }
+}
+
+fn script(directory String, name String, body String) String {
+    const path = directory + "/" + name
+    writeMode(path, bytesOf("#!/bin/sh\n" + body), 493)
+    path
+}
+
+test "a Key for another architecture reports one progress bar" {
+    const directory = absolute(freshRoot("progress-one"))
+    const fetch = script(
+        directory,
+        "fetch",
+        "echo 'file 1 3 loader.efi'\necho 'file 2 3 kernelcache.efi'\n" +
+        "echo 'file 3 3 rootfs.erofs'\necho 'progress 0'\n" +
+        "echo 'progress 50'\necho 'progress 100'\n" +
+        "echo 'release v9 aarch64'\n"
+    )
+    const install = script(
+        directory,
+        "install",
+        "echo 'progress 0'\necho 'progress 50'\necho 'progress 100'\n"
+    )
+    var got = heard { devices = texts.NewList() values = texts.NewList() }
+    const first = Step { From = 0 Span = 50 Arguments = fetch + "\0" Files = true }
+    const second = Step { From = 50 Span = 50 Arguments = install + "\0" Files = true }
+    match RunStep(&got, "/dev/sdz", first) {
+        Ok: {}
+        Err(reason): panic(reason)
+    }
+    match RunStep(&got, "/dev/sdz", second) {
+        Ok: {}
+        Err(reason): panic(reason)
+    }
+    expect(texts.Join(got.values, " ") == "0 2 5 27 50 50 75 100")
+    var index = 0
+    while index < got.devices.Len() {
+        expect(got.devices.At(index) == "/dev/sdz")
+        index += 1
+    }
+}
+
+test "a failed step stops and names the tool" {
+    const directory = absolute(freshRoot("progress-failed"))
+    const fetch = script(
+        directory,
+        "updated",
+        "echo 'manifest: built for x86_64, this computer is aarch64' >&2\n" +
+        "exit 1\n"
+    )
+    var got = heard { devices = texts.NewList() values = texts.NewList() }
+    const step = Step { From = 0 Span = 50 Arguments = fetch + "\0" Files = true }
+    match RunStep(&got, "/dev/sdz", step) {
+        Ok: expect(false)
+        Err(reason): {
+            const wanted = "updated: manifest: built for x86_64"
+            expect(text.StartsWith(reason, wanted))
+        }
+    }
+    const missing = Step {
+        From = 0
+        Span = 50
+        Arguments = "no-such-updated\0"
+        Files = true
+    }
+    match RunStep(&got, "/dev/sdz", missing) {
+        Ok: expect(false)
+        Err(reason): {
+            expect(reason == "exec: \"no-such-updated\": executable file not found in $PATH")
+        }
+    }
+}
+
+test "the architectures list this computer first" {
+    const got = Architectures()
+    expect(got.Len() == 2 && got.At(0) == LocalArchitecture())
+    expect(got.At(0) != got.At(1))
+    expect(KnownArchitecture("aarch64") && !KnownArchitecture("riscv64"))
+    expect(UnknownArchitecture("riscv64").Text == "unknown architecture \"riscv64\"")
+}
+
+test "partitions are named after their disk" {
+    expect(PartName("/dev/sdb", 1) == "/dev/sdb1")
+    expect(PartName("/dev/nvme0n1", 1) == "/dev/nvme0n1p1")
+    expect(PartName("mmcblk0", 2) == "mmcblk0p2")
+}
+
+test "a drive that cannot be written is called worn out" {
+    const worn = DriveFailure(failed("cp: Input/output error"))
+    expect(worn.Name == "Failed" && text.StartsWith(worn.Text, "this drive stopped"))
+    const other = DriveFailure(failed("download failed"))
+    expect(other.Text == "download failed")
+}
+
+// A disk health service that answers what its state directory says:
+// `capacity` holds ok and real bytes, and reports go to `reports`.
+struct fakeHealth implements Health {
+    state String
+    there bool
+
+    fn Available(&self) bool {
+        self.there
+    }
+
+    fn VerifyCapacity(&self, device String) Result<Capacity, String> {
+        const fields = texts.Fields(fileText(self.state + "/capacity"))
+        .Ok(Capacity {
+            Ok = fields.At(0) == "yes"
+            Real = numberOrZero(fields.At(1))
+        })
+    }
+
+    fn Report(
+        &self,
+        device String,
+        check String,
+        ok bool,
+        detail String
+    ) void {
+        var lines = stateLines(self.state + "/reports")
+        lines.Append(device + " " + check + " " + flagText(ok))
+        writeStateLines(self.state + "/reports", lines)
+    }
+}
+
+test "the capacity is checked before erasing" {
+    const place = settingFor("capacity")
+    var daemon = serviceFor(place, "")
+    const block = place.sys + "/sys/class/block/sdz"
+    MakeAll(block, 493) else reason {
+        panic(reason)
+    }
+    writeMode(block + "/size", bytesOf("8192\n"), 420)
+    var absent = fakeHealth { state = text.Copy(place.state) there = false }
+    expect(failureName(daemon.CheckCapacity(&absent, "/dev/sdz")) == "")
+    var health = fakeHealth { state = text.Copy(place.state) there = true }
+    writeMode(place.state + "/capacity", bytesOf("no 1048576"), 420)
+    match daemon.CheckCapacity(&health, "/dev/sdz") {
+        Ok: expect(false)
+        Err(problem): expect(problem.Name == "FakeDrive")
+    }
+    writeMode(place.state + "/capacity", bytesOf("no 4194304"), 420)
+    match daemon.CheckCapacity(&health, "/dev/sdz") {
+        Ok: expect(false)
+        Err(problem): {
+            expect(problem.Name == "Failed")
+            expect(text.StartsWith(problem.Text, "this drive stopped"))
+        }
+    }
+    writeMode(place.state + "/capacity", bytesOf("yes 0"), 420)
+    expect(failureName(daemon.CheckCapacity(&health, "/dev/sdz")) == "")
+    daemon.ReportStartup(&health, "/dev/sdz", .None)
+    daemon.ReportStartup(&health, "/dev/sdz", .Some(failed("download failed")))
+    daemon.ReportStartup(&health, "/dev/sdz", .Some(DriveFailure(failed("cp: Input/output error"))))
+    const reports = stateLines(place.state + "/reports")
+    expect(reports.Len() == 2)
+    expect(reports.At(0) == "/dev/sdz startup-key 1")
+    expect(reports.At(1) == "/dev/sdz startup-key 0")
+}
+
+test "removable drives are listed and the system's are not" {
+    const place = drivesFor("list")
+    var daemon = scannerFor(place)
+    const classes = place.sys + "/sys/class/block"
+    diskLink(place.sys, "usb1/sdb", "sdb")
+    diskLink(place.sys, "usb1/sdc", "sdc")
+    diskLink(place.sys, "nvme/nvme0n1", "nvme0n1")
+    writeMode(classes + "/sdb/size", bytesOf("2048\n"), 420)
+    writeMode(classes + "/sdc/size", bytesOf("4096\n"), 420)
+    writeMode(classes + "/nvme0n1/size", bytesOf("8192\n"), 420)
+    MakeAll(classes + "/sdb/device", 493) else reason {
+        panic(reason)
+    }
+    writeMode(classes + "/sdb/device/vendor", bytesOf("Acme \n"), 420)
+    writeMode(classes + "/sdb/device/model", bytesOf("Stick\n"), 420)
+    writeMode(classes + "/sdc/sdc1/uevent", bytesOf("PARTNAME=atom-data\n"), 420)
+    const table = fileText(place.info)
+    writeMode(place.info, bytesOf(table + "50 1 8:33 / /boot rw - ext4 /dev/sdc1 rw\n"), 420)
+    const listed = daemon.Drives(0) else problem {
+        panic(problem.Text)
+    }
+    expect(listed.Len() == 1 && listed.Device.At(0) == "/dev/sdb")
+    expect(listed.Name.At(0) == "Acme Stick" && listed.Size.At(0) == "1048576")
+    expect(listed.Key.At(0) == "1" && listed.Startup.At(0) == "0")
+    expect(listed.Shape().Signature == "a(sstsbb)")
+    writeMode(place.info, bytesOf(table), 420)
+    const again = daemon.Drives(0) else problem {
+        panic(problem.Text)
+    }
+    expect(again.Len() == 2 && again.Device.At(1) == "/dev/sdc")
+    expect(again.Name.At(1) == "USB Drive" && again.Startup.At(1) == "1")
+    match daemon.EraseTarget(0, "/dev/nvme0n1") {
+        Ok(target): expect(false)
+        Err(problem): expect(problem.Text == "this drive holds the running system")
+    }
+    match daemon.Drives(5) {
+        Ok(list): expect(false)
+        Err(problem): expect(problem.Name == "NotAllowed")
+    }
+}
+
+fn diskLink(sys String, device String, name String) void {
+    const from = sys + "/sys/devices/pci0000:00/" + device
+    must(linux.SymbolicLink(from, sys + "/sys/class/block/" + name), "symlink")
+}

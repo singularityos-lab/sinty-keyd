@@ -1,0 +1,765 @@
+package sinty.key
+
+import busservice
+import linux
+import std.format
+import std.fs
+import std.text
+import texts
+import users
+
+// Names the file system label of a drive made into a Key.
+fn KeyLabel() String {
+    "SINTYKEY"
+}
+
+fn systemDrive() Failure {
+    failed("this drive holds the running system")
+}
+
+fn wornText() String {
+    "this drive stopped accepting data, it is worn out or write " +
+        "protected: use another drive"
+}
+
+fn fakeDrive() Failure {
+    failure(
+        "FakeDrive",
+        "this drive reports more space than it really has, it would lose " +
+        "data: use another drive"
+    )
+}
+
+// Hears how far a long piece of work on a drive got.
+contract DriveProgress {
+    // Takes the percentage reached on a device.
+    fn Report(&self, device String, percent u32) void
+}
+
+// A listener that hears nothing.
+struct NoDriveProgress implements DriveProgress {
+    unused bool
+
+    fn Report(&self, device String, percent u32) void {}
+}
+
+// Makes a listener that hears nothing.
+fn NewNoDriveProgress() own NoDriveProgress {
+    own NoDriveProgress { unused = false }
+}
+
+// What the disk health service says of a drive's real capacity.
+struct Capacity {
+    // Tells that the whole drive holds what is written to it.
+    Ok bool
+    // Holds the bytes that really hold data.
+    Real u64
+}
+
+// Reaches the disk health service, dev.sinty.DiskHealth.
+contract Health {
+    // Reports whether the service is on the bus.
+    fn Available(&self) bool
+    // Writes over a whole drive and reads it back. A service that does not
+    // know the method answers that the drive is fine.
+    fn VerifyCapacity(&self, device String) Result<Capacity, String>
+    // Tells the service how a check of a drive went, without waiting.
+    fn Report(
+        &self,
+        device String,
+        check String,
+        ok bool,
+        detail String
+    ) void
+}
+
+// A computer without the disk health service.
+struct NoHealth implements Health {
+    unused bool
+
+    fn Available(&self) bool {
+        false
+    }
+
+    fn VerifyCapacity(&self, device String) Result<Capacity, String> {
+        .Ok(Capacity { Ok = true Real = 0 })
+    }
+
+    fn Report(
+        &self,
+        device String,
+        check String,
+        ok bool,
+        detail String
+    ) void {}
+}
+
+// Makes the stand-in for a computer without the disk health service.
+fn NewNoHealth() own NoHealth {
+    own NoHealth { unused = false }
+}
+
+// The removable drives a Key can be made on, as parallel lists.
+struct DriveList {
+    // Lists the device nodes.
+    Device texts.List
+    // Lists the vendor and model names.
+    Name texts.List
+    // Lists the sizes in bytes, in decimal.
+    Size texts.List
+    // Lists where a Key on the drive is mounted, or nothing.
+    Root texts.List
+    // Lists `1` for a drive that holds a Key, else `0`.
+    Key texts.List
+    // Lists `1` for a drive that starts Sinty, else `0`.
+    Startup texts.List
+
+    // Counts the drives.
+    fn Len(self) i32 {
+        self.Device.Len()
+    }
+
+    // Returns the list as D-Bus `a(sstsbb)`.
+    fn Shape(self) busservice.Shape {
+        var shape = busservice.NewShape("a(sstsbb)")
+        shape.Count(self.Len())
+        var index = 0
+        while index < self.Len() {
+            shape.Text(self.Device.At(index))
+            shape.Text(self.Name.At(index))
+            shape.Long(numberOrZero(self.Size.At(index)))
+            shape.Text(self.Root.At(index))
+            shape.Flag(self.Key.At(index) == "1")
+            shape.Flag(self.Startup.At(index) == "1")
+            index += 1
+        }
+        shape
+    }
+}
+
+fn noDrives() DriveList {
+    DriveList {
+        Device = texts.NewList()
+        Name = texts.NewList()
+        Size = texts.NewList()
+        Root = texts.NewList()
+        Key = texts.NewList()
+        Startup = texts.NewList()
+    }
+}
+
+fn numberOrZero(value String) u64 {
+    const number = ParseUnsigned(value, 10, 64) else {
+        return 0
+    }
+    number
+}
+
+fn flagText(value bool) String {
+    if value return "1"
+    "0"
+}
+
+fn readTrim(path String) String {
+    match readTrimmedFile(path) {
+        Some(value): value
+        None: ""
+    }
+}
+
+fn userMount(point String) bool {
+    point == "" || hasPrefix(point, "/run/media/") ||
+        hasPrefix(point, "/media/") || point == "/run/sintylogs"
+}
+
+fn ignoredDisk(name String) bool {
+    skippedBlock(name) || text.StartsWith(name, "dm-") ||
+        text.StartsWith(name, "sr")
+}
+
+// Names partition n of a disk: `sda1`, or `nvme0n1p1` after a digit.
+fn PartName(disk String, number i32) String {
+    const size = text.ByteLen(disk)
+    if size == 0 return format.I32(number)
+    const last = text.ByteAt(disk, size - 1) else {
+        return disk + format.I32(number)
+    }
+    if last >= 48 && last <= 57 return disk + "p" + format.I32(number)
+    disk + format.I32(number)
+}
+
+// Turns a failure that says the drive cannot be written into the one
+// that says the drive is worn out, as the Go original's driveError.
+fn DriveFailure(problem Failure) Failure {
+    const words = texts.Lower(problem.Text)
+    if text.Contains(words, "input/output error") ||
+        text.Contains(words, "read-only file system") {
+        return failed(wornText())
+    }
+    failure(problem.Name, problem.Text)
+}
+
+fn worn(problem Failure) bool {
+    problem.Name == "Failed" && problem.Text == wornText()
+}
+
+fn toolEnvironment() String {
+    "PATH=/usr/sbin:/usr/bin:/sbin:/bin\0LC_ALL=C\0"
+}
+
+fn notFound(name String) String {
+    "exec: \"" + name + "\": executable file not found in $PATH"
+}
+
+fn firstArgument(arguments String) String {
+    const parts = texts.Split(arguments, 0)
+    text.Copy(parts.At(0))
+}
+
+// Runs a tool and words its failure as `name: what it printed`, as the
+// Go original's tool does.
+fn RunDriveTool(arguments String) Result<void, String> {
+    const name = firstArgument(arguments)
+    if linux.FindProgram(name) == "" return .Err(notFound(name))
+    var tool = linux.NewTool(name, arguments)
+    tool.Environment = toolEnvironment()
+    const ended = linux.RunTool(tool) else error {
+        return .Err(linux.ErrorText(linux.ErrorNumber(error)))
+    }
+    if ended.Succeeded() return .Ok
+    .Err(name + ": " + texts.TrimSpace(ended.Output))
+}
+
+fn feedTool(arguments String, input String) Result<void, String> {
+    const name = firstArgument(arguments)
+    if linux.FindProgram(name) == "" return .Err(notFound(name))
+    var tool = linux.NewTool(name, arguments)
+    tool.Environment = toolEnvironment()
+    tool.Input = text.Copy(input)
+    const ended = linux.RunTool(tool) else error {
+        return .Err(linux.ErrorText(linux.ErrorNumber(error)))
+    }
+    if ended.Succeeded() return .Ok
+    .Err(name + ": " + texts.TrimSpace(ended.Output))
+}
+
+fn atoiZero(value String) i64 {
+    const number = users.Atoi(value) else {
+        return 0
+    }
+    number
+}
+
+// One tool run of a long piece of work, holding a share of its progress.
+struct Step {
+    // Holds where the step's progress starts.
+    From u32
+    // Holds how much of the progress the step covers.
+    Span u32
+    // Holds the argument vector, a NUL byte after every entry.
+    Arguments String
+    // Tells that `file` lines count the files the step fetches.
+    Files bool
+}
+
+// Runs a step, turning what it prints into progress as the Go original's
+// runSteps does: `file i n name` lines cover the first tenth of the
+// step's span and `progress p` lines the rest.
+fn RunStep(&progress DriveProgress, device String, step Step) Result<void, String> {
+    const name = firstArgument(step.Arguments)
+    if linux.FindProgram(name) == "" return .Err(notFound(name))
+    var tool = linux.NewTool(name, step.Arguments)
+    tool.Environment = toolEnvironment()
+    const started = linux.StartToolLines(tool) else error {
+        return .Err(linux.ErrorText(linux.ErrorNumber(error)))
+    }
+    var lines = started
+    var files i64 = 0
+    var more = true
+    while more {
+        match lines.Next() {
+            Some(line): {
+                files = reportLine(&progress, device, step, line, files)
+            }
+            None: {
+                more = false
+            }
+        }
+    }
+    const ended = lines.Finish() else error {
+        return .Err(linux.ErrorText(linux.ErrorNumber(error)))
+    }
+    if ended.Succeeded() return .Ok
+    .Err(baseName(name) + ": " + texts.TrimSpace(ended.Errors))
+}
+
+fn reportLine(
+    &progress DriveProgress,
+    device String,
+    step Step,
+    line String,
+    seen i64
+) i64 {
+    const fields = texts.Fields(line)
+    if step.Files && fields.Len() == 4 && fields.At(0) == "file" {
+        const files = atoiZero(fields.At(2))
+        const index = atoiZero(fields.At(1))
+        // The Go original divides by files - 1 and steps from index - 1,
+        // which only makes sense from the first of two files on.
+        if index >= 1 && files >= 2 && index < files {
+            const before = u32.From(index - 1) else {
+                return files
+            }
+            const count = u32.From(files - 1) else {
+                return files
+            }
+            const tenth = step.Span / 10
+            progress.Report(device, step.From + tenth * before / count)
+        }
+        return files
+    }
+    if !text.StartsWith(line, "progress ") return seen
+    const value = texts.TrimSpace(texts.Slice(line, 9, text.ByteLen(line)))
+    const percent = ParseUnsigned(value, 10, 32) else {
+        return seen
+    }
+    if percent > 100 return seen
+    const share = u32.From(percent) else {
+        return seen
+    }
+    if seen > 0 {
+        const tenth = step.Span / 10
+        progress.Report(
+            device,
+            step.From + tenth + (step.Span - tenth) * share / 100
+        )
+        return seen
+    }
+    progress.Report(device, step.From + step.Span * share / 100)
+    seen
+}
+
+// The architectures a startup Key can be made for.
+fn keyArchitectures() texts.List {
+    texts.Fields("x86_64 aarch64")
+}
+
+// Names the architecture of this computer as a startup Key names it.
+fn LocalArchitecture() String {
+    if linux.Machine() == "aarch64" return "aarch64"
+    "x86_64"
+}
+
+// Lists the architectures a startup Key can be made for, this computer's
+// first.
+fn Architectures() texts.List {
+    var out = texts.NewList()
+    out.Append(LocalArchitecture())
+    const all = keyArchitectures()
+    var index = 0
+    while index < all.Len() {
+        if all.At(index) != out.At(0) {
+            out.Append(text.Copy(all.At(index)))
+        }
+        index += 1
+    }
+    out
+}
+
+// A drive that was cleared to be erased, and who asked.
+struct Erasing {
+    // Names the device node.
+    Device String
+    // Holds the account of the caller.
+    User users.User
+}
+
+methods Service {
+    // Finds the account of a caller that may use drives: root or a
+    // person.
+    fn caller(self, caller i64) Result<users.User, Failure> {
+        if caller < 0 return .Err(failed("no bus"))
+        if caller != 0 && caller < 1000 {
+            return .Err(failure("NotAllowed", "not allowed"))
+        }
+        const person = users.LookupId(format.I64(caller)) else reason {
+            return .Err(failed(reason))
+        }
+        .Ok(person)
+    }
+
+    fn blockDir(self, name String) String {
+        join(self.config.SysRoot, "sys/class/block/" + name)
+    }
+
+    fn partitions(self, disk String) texts.List {
+        const names = SortedNames(self.blockDir(disk))
+        var out = texts.NewList()
+        var index = 0
+        while index < names.Len() {
+            const name = names.At(index)
+            index += 1
+            if !text.StartsWith(name, disk) continue
+            const marker = join(self.blockDir(disk), name + "/partition")
+            match linux.Status(marker) {
+                Ok(found): out.Append(text.Copy(name))
+                // Not a partition.
+                Err(error): {}
+            }
+        }
+        out
+    }
+
+    fn mountOf(self, name String, mounted deviceMounts) String {
+        match readTrimmedFile(join(self.blockDir(name), "dev")) {
+            Some(number): mounted.at(number)
+            None: ""
+        }
+    }
+
+    fn partLabel(self, name String) String {
+        const path = join(self.blockDir(name), "uevent")
+        const data = linux.ReadRange(path, 0, linux.MaxRange()) else {
+            return ""
+        }
+        const lines = texts.Split(texts.Lossy(data), 10)
+        var index = 0
+        while index < lines.Len() {
+            const line = lines.At(index)
+            index += 1
+            if text.StartsWith(line, "PARTNAME=") {
+                return texts.TrimSpace(
+                    texts.Slice(line, 9, text.ByteLen(line))
+                )
+            }
+        }
+        ""
+    }
+
+    fn driveName(self, disk String, fallback String) String {
+        const device = join(self.blockDir(disk), "device")
+        const name = texts.TrimSpace(
+            readTrim(join(device, "vendor")) + " " +
+            readTrim(join(device, "model"))
+        )
+        if name == "" return text.Copy(fallback)
+        name
+    }
+
+    fn isPartition(self, name String) bool {
+        match linux.Status(join(self.blockDir(name), "partition")) {
+            Ok(found): true
+            Err(error): false
+        }
+    }
+
+    // Lists the removable drives a Key can be made on, after a fresh look
+    // for Keys.
+    fn Drives(&self, caller i64) Result<DriveList, Failure> {
+        const person = self.caller(caller) else problem {
+            return .Err(problem)
+        }
+        self.Scan()
+        self.drives()
+    }
+
+    fn drives(self) Result<DriveList, Failure> {
+        const classes = join(self.config.SysRoot, "sys/class/block")
+        const listed = ReadNames(classes)
+        const names = match listed {
+            Some(found): found.Sorted()
+            None: {
+                return .Err(failed("open " + classes + ": no such file or directory"))
+            }
+        }
+        const mounted = self.mountedDevices()
+        var out = noDrives()
+        var index = 0
+        while index < names.Len() {
+            const disk = names.At(index)
+            index += 1
+            if ignoredDisk(disk) || self.isPartition(disk) continue
+            if !self.removable(disk) continue
+            const sectors = numberOrZero(readTrim(join(self.blockDir(disk), "size")))
+            if sectors == 0 continue
+            const device = "/dev/" + disk
+            var root = ""
+            var key = false
+            var startup = false
+            var system = false
+            var parts = texts.NewList()
+            parts.Append(text.Copy(disk))
+            const children = self.partitions(disk)
+            var child = 0
+            while child < children.Len() {
+                parts.Append(text.Copy(children.At(child)))
+                child += 1
+            }
+            var part = 0
+            while part < parts.Len() {
+                const name = parts.At(part)
+                part += 1
+                if self.partLabel(name) == "atom-data" {
+                    startup = true
+                }
+                const point = self.mountOf(name, mounted)
+                if !userMount(point) &&
+                    !hasPrefix(point, self.config.PeekDir + "/") {
+                    system = true
+                }
+                if point != "" && root == "" &&
+                    hasPrefix(point, "/run/media/") {
+                    match OpenKey(point) {
+                        Ok(found): {
+                            root = text.Copy(point)
+                            key = true
+                        }
+                        // Not a Key.
+                        Err(error): {}
+                    }
+                }
+            }
+            if system continue
+            var present = 0
+            while present < self.present.Len() {
+                const node = self.present.Device.At(present)
+                present += 1
+                if node == device || hasPrefix(node, device) {
+                    key = true
+                }
+            }
+            out.Device.Append(text.Copy(device))
+            out.Name.Append(self.driveName(disk, "USB Drive"))
+            out.Size.Append(format.U64(sectors * 512))
+            out.Root.Append(text.Copy(root))
+            out.Key.Append(flagText(key))
+            out.Startup.Append(flagText(startup))
+        }
+        .Ok(out)
+    }
+
+    // Clears a removable drive for erasing: it must be one of `Drives`,
+    // and everything mounted from it is detached.
+    fn EraseTarget(&self, caller i64, device String) Result<Erasing, Failure> {
+        const person = self.caller(caller) else problem {
+            return .Err(problem)
+        }
+        const list = self.Drives(caller) else problem {
+            return .Err(problem)
+        }
+        if !list.Device.Contains(device) return .Err(systemDrive())
+        const disk = baseName(device)
+        const mounted = self.mountedDevices()
+        var parts = self.partitions(disk)
+        parts.Append(text.Copy(disk))
+        var index = 0
+        while index < parts.Len() {
+            const point = self.mountOf(parts.At(index), mounted)
+            index += 1
+            if point == "" continue
+            const open = self.opened.find(point)
+            if open >= 0 {
+                self.opened.remove(open)
+            }
+            match self.mounter.Unmount(point) {
+                Ok: {}
+                Err(problem): {
+                    return .Err(failed(point + ": " + problem.Text))
+                }
+            }
+        }
+        .Ok(Erasing { Device = text.Copy(device) User = person })
+    }
+
+    // Asks the disk health service whether a drive holds what it claims,
+    // when the service is there.
+    fn CheckCapacity(self, &health Health, device String) Result<void, Failure> {
+        if !health.Available() return .Ok
+        const answer = health.VerifyCapacity(device) else reason {
+            return .Err(failed("checking the drive: " + reason))
+        }
+        if answer.Ok return .Ok
+        const block = join(self.blockDir(baseName(device)), "size")
+        const size = numberOrZero(readTrim(block))
+        if size > 0 && answer.Real < size * 512 return .Err(fakeDrive())
+        .Err(failed(wornText()))
+    }
+
+    // Tells the disk health service how making a startup Key went: a
+    // success, or a drive that turned out worn.
+    fn ReportStartup(self, &health Health, device String, problem Option<Failure>) void {
+        if device == "" || !health.Available() return
+        match problem {
+            None: health.Report(device, "startup-key", true, "")
+            Some(found): {
+                if worn(found) {
+                    health.Report(device, "startup-key", false, found.Text)
+                }
+            }
+        }
+    }
+
+    // Erases a cleared drive and makes an empty Key file system on it,
+    // mounted for the caller. This is the long part of Prepare.
+    fn PrepareDrive(&self, &health Health, target Erasing) Result<String, Failure> {
+        const device = text.Copy(target.Device)
+        self.CheckCapacity(&health, device) else problem {
+            return .Err(problem)
+        }
+        const part = PartName(device, 1)
+        RunDriveTool("wipefs\0-a\0" + device + "\0") else reason {
+            return .Err(failed(reason))
+        }
+        feedTool("sfdisk\0--quiet\0" + device + "\0", "label: gpt\n,,L\n") else reason {
+            return .Err(failed(reason))
+        }
+        // The Go original goes on when the kernel already knows the new
+        // table.
+        discard RunDriveTool("partprobe\0" + device + "\0")
+        // The Go original goes on when udev has nothing to settle.
+        discard RunDriveTool("udevadm\0settle\0")
+        const making = "mkfs.ext4\0-F\0-q\0-O\0encrypt\0-L\0" + KeyLabel() +
+            "\0" + part + "\0"
+        RunDriveTool(making) else reason {
+            return .Err(failed(reason))
+        }
+        const root = self.mountFor(
+            target.User,
+            target.User.Username,
+            part,
+            "Sinty Key"
+        ) else problem {
+            return .Err(problem)
+        }
+        const user = atoiZero(target.User.Uid)
+        const group = atoiZero(target.User.Gid)
+        // The Go original drops a failure to hand the Key over.
+        discard linux.ChangeOwner(root, user, group)
+        // The Go original drops a failure to close the Key to others.
+        discard linux.ChangeMode(root, 448)
+        .Ok(root)
+    }
+
+    // Erases a cleared drive and installs this computer's system on it as
+    // a startup Key. This is the long part of MakeBootable.
+    fn MakeBootableDrive(
+        self,
+        &progress DriveProgress,
+        &health Health,
+        device String
+    ) Result<void, Failure> {
+        self.CheckCapacity(&health, device) else problem {
+            return .Err(problem)
+        }
+        RunDriveTool("wipefs\0-a\0" + device + "\0") else reason {
+            return .Err(failed(reason))
+        }
+        const step = Step {
+            From = 0
+            Span = 100
+            Arguments = "atom-install\0--key\0" + device + "\0"
+            Files = true
+        }
+        RunStep(&progress, device, step) else reason {
+            const problem = DriveFailure(failed(reason))
+            self.ReportStartup(&health, device, .Some(failure(problem.Name, problem.Text)))
+            return .Err(problem)
+        }
+        self.ReportStartup(&health, device, .None)
+        .Ok
+    }
+
+    // Erases a cleared drive and installs the newest release for another
+    // architecture on it as a startup Key. This is the long part of
+    // MakeBootableFor.
+    fn MakeBootableDriveFor(
+        self,
+        &progress DriveProgress,
+        &health Health,
+        device String,
+        architecture String
+    ) Result<void, Failure> {
+        self.CheckCapacity(&health, device) else problem {
+            return .Err(problem)
+        }
+        const directory = join(self.config.CacheDir, "release-" + architecture)
+        RunDriveTool("wipefs\0-a\0" + device + "\0") else reason {
+            return .Err(failed(reason))
+        }
+        progress.Report(device, 0)
+        const fetch = Step {
+            From = 0
+            Span = 50
+            Arguments = "/usr/libexec/updated.real\0fetch-release\0--arch\0" +
+                architecture + "\0--out\0" + directory + "\0"
+            Files = true
+        }
+        const install = Step {
+            From = 50
+            Span = 50
+            Arguments = "atom-install\0--key\0--from\0" + directory + "\0" +
+                device + "\0"
+            Files = true
+        }
+        match RunStep(&progress, device, fetch) {
+            Ok: {}
+            Err(reason): {
+                const problem = DriveFailure(failed(reason))
+                self.ReportStartup(&health, device, .Some(failure(problem.Name, problem.Text)))
+                return .Err(problem)
+            }
+        }
+        RunStep(&progress, device, install) else reason {
+            const problem = DriveFailure(failed(reason))
+            self.ReportStartup(&health, device, .Some(failure(problem.Name, problem.Text)))
+            return .Err(problem)
+        }
+        self.ReportStartup(&health, device, .None)
+        // The Go original drops a failure to remove the download.
+        discard fs.RemoveTree(directory, 65536, 64)
+        .Ok
+    }
+
+    // Mounts a present Key for the caller when it is not mounted yet and
+    // opens it with its PIN.
+    fn Open(
+        &self,
+        &keys SecurityKeys,
+        caller i64,
+        device String,
+        pin String
+    ) Result<Attached, Failure> {
+        const person = self.caller(caller) else problem {
+            return .Err(problem)
+        }
+        const position = self.present.Device.Find(device)
+        if position < 0 return .Err(unknownDevice())
+        const id = text.Copy(self.present.ID.At(position))
+        const mounted = self.mountedDevices()
+        var root = self.mountOf(baseName(device), mounted)
+        if root == "" {
+            const node = join(self.config.SysRoot, "dev/" + baseName(device))
+            const label = "Sinty Key " + shortID(id)
+            const made = self.mountFor(person, person.Username, node, label) else problem {
+                return .Err(problem)
+            }
+            root = made
+        }
+        const unlocked = self.Unlock(&keys, root, pin)
+        self.Scan()
+        const mode = unlocked else problem {
+            return .Err(problem)
+        }
+        .Ok(Attached { Root = root Mode = mode })
+    }
+}
+
+// Tells whether an architecture can be asked for by name.
+fn KnownArchitecture(architecture String) bool {
+    keyArchitectures().Contains(architecture)
+}
+
+// Words the refusal of an architecture a Key cannot be made for.
+fn UnknownArchitecture(architecture String) Failure {
+    failed("unknown architecture " + texts.Quoted(architecture))
+}

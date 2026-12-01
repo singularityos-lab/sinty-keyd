@@ -1,0 +1,278 @@
+package sinty.key
+
+import linux
+import std.bytes
+import std.format
+import std.text
+import texts
+
+fn writeWAL(rootfs String, version String) void {
+    MakeAll(rootfs, 493) else reason {
+        panic(reason)
+    }
+    const content = "{\"rootfs\":{\"current\":\"" + version + "\"}}"
+    writeMode(rootfs + "/deployment.json", bytesOf(content), 420)
+}
+
+fn writeAnchor(rootfs String, version String, architecture String) void {
+    const directory = rootfs + "/release/" + version
+    MakeAll(directory, 493) else reason {
+        panic(reason)
+    }
+    const manifest = "{\"version\":\"" + version + "\",\"arch\":\"" +
+        architecture + "\"}"
+    writeMode(directory + "/manifest.json", bytesOf(manifest), 420)
+    const names = texts.Fields(
+        "manifest.json.sig signing-cert.json signing-cert.json.sig"
+    )
+    var index = 0
+    while index < names.Len() {
+        writeMode(directory + "/" + names.At(index), bytesOf(names.At(index)), 420)
+        index += 1
+    }
+}
+
+// A startup Key on sdd, its data on sdd2 and its EFI partition on sdd1.
+struct startup {
+    place drives
+    data String
+    esp String
+    calls String
+}
+
+fn startupFor(name String, keyVersion String, pcVersion String) startup {
+    const place = drivesFor("sync-" + name)
+    block(place.sys, "sdd1", "sdd", "8:49", true)
+    block(place.sys, "sdd2", "sdd", "8:50", true)
+    const classes = place.sys + "/sys/class/block"
+    diskLink(place.sys, "usb1/sdd", "sdd")
+    writeMode(classes + "/sdd2/uevent", bytesOf("DEVTYPE=partition\nPARTNAME=atom-data\n"), 420)
+    const base = directoryOf(place.sys)
+    const data = base + "/keydata"
+    const esp = base + "/keyesp"
+    writeWAL(data + "/boot/rootfs", keyVersion)
+    MakeAll(esp + "/EFI/atom", 493) else reason {
+        panic(reason)
+    }
+    SetStateValue(place.state + "/disks", "sdd1", esp)
+    SetStateValue(place.state + "/disks", "sdd2", data)
+    SetStateValue(place.state + "/numbers", "sdd1", "8:49")
+    SetStateValue(place.state + "/numbers", "sdd2", "8:50")
+    writeWAL(place.sys + "/boot/rootfs", pcVersion)
+    const calls = base + "/calls"
+    startup { place = place data = data esp = esp calls = calls }
+}
+
+fn syncerFor(setup startup, body String) own Service {
+    var daemon = scannerFor(setup.place)
+    daemon.config.CacheDir = setup.place.sys + "/var/cache/sinty-keyd"
+    daemon.config.Updated = script(
+        directoryOf(setup.place.sys),
+        "updated",
+        "echo \"$*\" >> " + setup.calls + "\n" + body
+    )
+    daemon
+}
+
+fn callsOf(setup startup) texts.List {
+    stateLines(setup.calls)
+}
+
+struct percents implements DriveProgress {
+    values texts.List
+
+    fn Report(&self, device String, percent u32) void {
+        self.values.Append(format.U32(percent))
+    }
+}
+
+fn syncFailure(result Result<void, Failure>) String {
+    match result {
+        Ok: ""
+        Err(problem): problem.Name + ": " + problem.Text
+    }
+}
+
+test "a sync brings an older Key up to this computer" {
+    const setup = startupFor("key", "v3", "v5")
+    writeAnchor(setup.place.sys + "/boot/rootfs", "v5", "")
+    writeAnchor(setup.data + "/boot/rootfs", "v3", LocalArchitecture())
+    var daemon = syncerFor(setup, "echo 'progress 50'\n")
+    const state = daemon.StartupSync(0, "/dev/sdd") else problem {
+        panic(problem.Text)
+    }
+    expect(state.Direction == SyncKey())
+    expect(state.KeyVersion == "v3" && state.PCVersion == "v5")
+    expect(mountCount(setup.place) == 0)
+    var heardPercents = percents { values = texts.NewList() }
+    expect(syncFailure(daemon.SyncStartup(&heardPercents, "/dev/sdd", SyncKey())) == "")
+    const calls = callsOf(setup)
+    expect(calls.Len() == 2)
+    expect(text.StartsWith(calls.At(0), "export-release "))
+    const stage = texts.Fields(calls.At(1))
+    expect(stage.At(0) == "stage-from" && stage.Contains("--target"))
+    const peek = text.Copy(daemon.config.PeekDir)
+    expect(stage.Contains(peek + "/startup/data/boot/rootfs/deployment.json"))
+    expect(stage.Contains(peek + "/startup/esp/EFI/atom"))
+    expect(StateValue(setup.place.state + "/readonly", peek + "/startup/data") == "no")
+    expect(mountCount(setup.place) == 0)
+    expect(heardPercents.values.Contains("50"))
+    expect(heardPercents.values.At(heardPercents.values.Len() - 1) == "100")
+    const left = SortedNames(daemon.config.CacheDir)
+    var index = 0
+    while index < left.Len() {
+        expect(!text.StartsWith(left.At(index), "export-"))
+        index += 1
+    }
+    expect(syncFailure(daemon.SyncStartup(&heardPercents, "/dev/sdd", SyncComputer())) != "")
+}
+
+test "a sync brings this computer up to a newer Key" {
+    const setup = startupFor("computer", "v7", "v5")
+    writeAnchor(setup.data + "/boot/rootfs", "v7", LocalArchitecture())
+    var daemon = syncerFor(setup, "")
+    var quiet = NewNoDriveProgress()
+    expect(syncFailure(daemon.SyncStartup(&quiet, "/dev/sdd", SyncComputer())) == "")
+    const calls = callsOf(setup)
+    const exporting = texts.Fields(calls.At(0))
+    const staging = texts.Fields(calls.At(1))
+    const peek = text.Copy(daemon.config.PeekDir)
+    expect(exporting.Contains(peek + "/startup/data/boot/rootfs"))
+    expect(!staging.Contains("--target") && !staging.Contains("--wal"))
+    expect(StateValue(setup.place.state + "/readonly", peek + "/startup/data") == "yes")
+}
+
+fn otherArchitecture() String {
+    if LocalArchitecture() == "aarch64" return "x86_64"
+    "aarch64"
+}
+
+test "a sync is refused when it cannot be trusted" {
+    const setup = startupFor("refused", "v3", "v5")
+    var daemon = syncerFor(setup, "")
+    var quiet = NewNoDriveProgress()
+    expect(syncFailure(daemon.SyncStartup(&quiet, "/dev/sdd", SyncKey())) != "")
+    writeAnchor(setup.place.sys + "/boot/rootfs", "v5", "")
+    writeAnchor(setup.data + "/boot/rootfs", "v3", otherArchitecture())
+    expect(syncFailure(daemon.SyncStartup(&quiet, "/dev/sdd", SyncKey())) != "")
+    writeAnchor(setup.data + "/boot/rootfs", "v3", LocalArchitecture())
+    const plain = syncFailure(daemon.SyncStartup(&quiet, "/dev/sdb", SyncKey()))
+    expect(plain == "Failed: this drive is not a startup Sinty Key")
+    expect(callsOf(setup).Len() == 0)
+    daemon.config.Updated = script(
+        directoryOf(setup.place.sys),
+        "failing",
+        "echo 'updated: stage-from: manifest signature invalid' >&2\nexit 1\n"
+    )
+    const failure = syncFailure(daemon.SyncStartup(&quiet, "/dev/sdd", SyncKey()))
+    expect(text.Contains(failure, "signature"))
+    expect(mountCount(setup.place) == 0)
+}
+
+fn peImage(path String, machine u64) void {
+    const made = bytes.NewBuilder(144) else {
+        panic("builder")
+    }
+    var image = made
+    var index u64 = 0
+    while index < 144 {
+        var value u64 = 0
+        if index == 0 {
+            value = 77
+        }
+        if index == 1 {
+            value = 90
+        }
+        if index == 60 {
+            value = 128
+        }
+        if index == 128 {
+            value = 80
+        }
+        if index == 129 {
+            value = 69
+        }
+        if index == 132 {
+            value = machine % 256
+        }
+        if index == 133 {
+            value = machine / 256
+        }
+        must3(image.WriteByte(value))
+        index += 1
+    }
+    const finished = image.Finish() else {
+        panic("finish")
+    }
+    writeMode(path, finished, 420)
+}
+
+fn must3(result Result<void, bytes.Error>) void {
+    match result {
+        Ok: {}
+        Err(error): panic("write")
+    }
+}
+
+test "the architecture of a PE image is read from its header" {
+    const directory = absolute(freshRoot("pe"))
+    const path = directory + "/k.efi"
+    peImage(path, 43620)
+    expect(PEArchitecture(path) == "aarch64")
+    peImage(path, 34404)
+    expect(PEArchitecture(path) == "x86_64")
+    writeMode(path, bytesOf("MZ"), 420)
+    expect(PEArchitecture(path) == "")
+}
+
+test "a scan leaves the mounts of a running sync and sweeps stale ones" {
+    const setup = startupFor("scan", "v3", "v5")
+    var daemon = syncerFor(setup, "")
+    const drive = daemon.StartupDriveOf("/dev/sdd") else problem {
+        panic(problem.Text)
+    }
+    const mounts = daemon.MountStartup(drive, false) else problem {
+        panic(problem.Text)
+    }
+    daemon.Scan()
+    expect(pathExists(mounts.Data + "/boot/rootfs/deployment.json"))
+    daemon.EndStartup()
+    expect(mountCount(setup.place) == 0)
+    const data = daemon.config.PeekDir + "/startup/data"
+    MakeAll(data, 448) else reason {
+        panic(reason)
+    }
+    SetStateValue(setup.place.state + "/mounts", data, "x")
+    const table = fileText(setup.place.info)
+    const line = "42 1 8:50 / " + data + " rw - f2fs /dev/sdd2 rw\n"
+    writeMode(setup.place.info, bytesOf(table + line), 420)
+    daemon.Scan()
+    expect(StateValue(setup.place.state + "/mounts", data) == "")
+}
+
+test "versions and deployment journals are read as Go reads them" {
+    match VersionNumber("v12") {
+        Ok(number): expect(number == 12)
+        Err(reason): expect(false)
+    }
+    match VersionNumber("v") {
+        Ok(number): expect(false)
+        Err(reason): {}
+    }
+    const directory = absolute(freshRoot("wal"))
+    const path = directory + "/deployment.json"
+    writeMode(path, bytesOf("{\"rootfs\":{\"current\":5}}"), 420)
+    match WalVersion(path) {
+        Ok(version): expect(false)
+        Err(reason): {
+            const wanted = "json: cannot unmarshal number into Go struct field " +
+                ".rootfs.current of type string"
+            expect(reason == wanted)
+        }
+    }
+    writeMode(path, bytesOf("{\"rootfs\":{\"current\":\"a/b\"}}"), 420)
+    match WalVersion(path) {
+        Ok(version): expect(false)
+        Err(reason): expect(reason == path + ": no installed version")
+    }
+}

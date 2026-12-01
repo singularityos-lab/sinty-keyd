@@ -7,7 +7,7 @@ import texts
 
 fn freshRoot(name String) String {
     const root = "testdata/run-" + name
-    match fs.RemoveTree(root, 256, 8) {
+    match fs.RemoveTree(root, 65536, 64) {
         Ok: {}
         // Nothing was there yet.
         Err(problem): {}

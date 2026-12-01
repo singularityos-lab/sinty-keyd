@@ -1,0 +1,229 @@
+package sinty.key
+
+import linux
+import std.text
+import users
+
+// Names the move of a computer home onto a Key.
+fn MoveToKey() String {
+    "to-key"
+}
+
+// Names the move of a home from a Key back to the computer.
+fn MoveFromKey() String {
+    "from-key"
+}
+
+fn keyLocked() Failure {
+    failed("open the Key with its PIN first")
+}
+
+fn moveFailure(error MoveError) Failure {
+    failed(DescribeMove(error))
+}
+
+// What a move of a home copies, where to, and as whom.
+struct MovePlan {
+    // Names the Key the move goes through.
+    Root String
+    // Names the home copied.
+    Source String
+    // Names where the copy goes.
+    Destination String
+    // Names the move in the journal: direction and account.
+    Name String
+    // Holds the owner the copy gets.
+    Owner Owner
+
+    // Returns a copy of the plan.
+    fn Copy(self) MovePlan {
+        MovePlan {
+            Root = text.Copy(self.Root)
+            Source = text.Copy(self.Source)
+            Destination = text.Copy(self.Destination)
+            Name = text.Copy(self.Name)
+            Owner = Owner { User = self.Owner.User Group = self.Owner.Group }
+        }
+    }
+}
+
+// Turns the bytes a copy or a check has done into the percentage of a
+// share of the whole move.
+struct moveReport implements Progress {
+    target own DriveProgress
+    device String
+    from u32
+    span u32
+
+    fn Step(&self, done i64, total i64) void {
+        var percent u32 = 100
+        if total > 0 {
+            const share = u32.From(done * 100 / total) else {
+                return
+            }
+            percent = share
+        }
+        self.target.Report(self.device, self.from + self.span * percent / 100)
+    }
+}
+
+methods Service {
+    // Finds the account whose home moves: the caller's own, or a named
+    // one when root asks.
+    fn MoveUser(self, caller i64, name String) Result<users.User, Failure> {
+        if name == "" return self.caller(caller)
+        if caller < 0 return .Err(failed("no bus"))
+        if caller != 0 {
+            const refused = "only the setup assistant can move another " +
+                "account's home"
+            return .Err(failure("NotAllowed", refused))
+        }
+        const person = users.Lookup(name) else reason {
+            return .Err(failed(reason))
+        }
+        if atoiZero(person.Uid) < 1000 {
+            return .Err(failure("NotAllowed", "not allowed"))
+        }
+        .Ok(person)
+    }
+
+    // Works out what a move copies; the Key must be open.
+    fn MovePlanFor(
+        self,
+        person users.User,
+        root String,
+        direction String
+    ) Result<MovePlan, Failure> {
+        const real = self.place(root) else problem {
+            return .Err(problem)
+        }
+        if self.opened.find(real) < 0 return .Err(keyLocked())
+        const home = badgeHome(real) else reason {
+            return .Err(failed(reason))
+        }
+        const name = direction + ":" + person.Username
+        if direction == MoveToKey() {
+            return .Ok(MovePlan {
+                Root = text.Copy(root)
+                Source = text.Copy(person.HomeDir)
+                Destination = text.Copy(home.home)
+                Name = name
+                Owner = Owner { User = i64.From(home.user) Group = i64.From(home.group) }
+            })
+        }
+        if direction == MoveFromKey() {
+            return .Ok(MovePlan {
+                Root = text.Copy(root)
+                Source = text.Copy(home.home)
+                Destination = text.Copy(person.HomeDir)
+                Name = name
+                Owner = Owner {
+                    User = atoiZero(person.Uid)
+                    Group = atoiZero(person.Gid)
+                }
+            })
+        }
+        .Err(failed("unknown direction"))
+    }
+
+    // Tells the phase of a move: nothing, copying or verified.
+    fn MoveHomeState(
+        self,
+        caller i64,
+        root String,
+        name String,
+        direction String
+    ) Result<String, Failure> {
+        const person = self.MoveUser(caller, name) else problem {
+            return .Err(problem)
+        }
+        const plan = self.MovePlanFor(person, root, direction) else problem {
+            return .Err(problem)
+        }
+        .Ok(MoveState(plan.Destination, plan.Name))
+    }
+
+    // Ends a verified move, emptying the source when asked to.
+    fn FinishMove(
+        self,
+        caller i64,
+        root String,
+        name String,
+        direction String,
+        remove bool
+    ) Result<void, Failure> {
+        const person = self.MoveUser(caller, name) else problem {
+            return .Err(problem)
+        }
+        self.FinishMoveOf(person, root, direction, remove)
+    }
+
+    // Ends a verified move of an account's home.
+    fn FinishMoveOf(
+        self,
+        person users.User,
+        root String,
+        direction String,
+        remove bool
+    ) Result<void, Failure> {
+        const plan = self.MovePlanFor(person, root, direction) else problem {
+            return .Err(problem)
+        }
+        if MoveState(plan.Destination, plan.Name) != VerifiedPhase() {
+            return .Err(failed("the copy was not checked yet"))
+        }
+        if !remove {
+            MoveFinish(plan.Destination) else error {
+                return .Err(moveFailure(error))
+            }
+            return .Ok
+        }
+        MoveRemoveSource(plan.Source, plan.Destination, plan.Name) else error {
+            return .Err(moveFailure(error))
+        }
+        .Ok
+    }
+}
+
+// Copies a home and checks the copy, reporting the copy as the first
+// seventy percent. This is the long part of MoveHome.
+fn RunMove(plan MovePlan, $progress own DriveProgress) Result<void, Failure> {
+    const need = MoveSize(plan.Source) else error {
+        return .Err(moveFailure(error))
+    }
+    var have i64 = 0
+    match MoveSize(plan.Destination) {
+        Ok(size): {
+            have = size
+        }
+        // The Go original counts a destination it cannot read as empty.
+        Err(error): {}
+    }
+    const free = linux.FreeSpace(plan.Destination) else error {
+        return .Err(failed(linux.ErrorText(linux.ErrorNumber(error))))
+    }
+    const room = i64.From(free) else {
+        return .Err(failed("free space out of range"))
+    }
+    if need - have > room {
+        return .Err(failed("there is not enough free space for this home"))
+    }
+    var copying = moveReport {
+        target = $progress
+        device = text.Copy(plan.Root)
+        from = 0
+        span = 70
+    }
+    match MoveCopy(plan.Source, plan.Destination, plan.Name, plan.Owner, &copying) {
+        Ok: {}
+        Err(error): {
+            return .Err(moveFailure(error))
+        }
+    }
+    copying.from = 70
+    copying.span = 30
+    MoveVerify(plan.Source, plan.Destination, plan.Name, &copying) else error {
+        return .Err(moveFailure(error))
+    }
+    .Ok
+}

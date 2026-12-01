@@ -1,0 +1,92 @@
+package sinty.key
+
+import linux
+import std.format
+import std.text
+import texts
+import users
+
+// Keeps every percentage it hears in a file, one per line.
+struct filedProgress implements DriveProgress {
+    path String
+    device String
+
+    fn Report(&self, device String, percent u32) void {
+        if device != self.device return
+        var lines = stateLines(self.path)
+        lines.Append(format.U32(percent))
+        writeStateLines(self.path, lines)
+    }
+}
+
+fn mover(name String) users.User {
+    const found = users.LookupId(format.U32(linux.User())) else reason {
+        panic(reason)
+    }
+    var person = found
+    person.HomeDir = absolute(freshRoot("move-home-" + name))
+    MakeAll(person.HomeDir + "/Pictures", 448) else reason {
+        panic(reason)
+    }
+    writeMode(person.HomeDir + "/Pictures/sea.jpg", bytesOf("waves"), 384)
+    person
+}
+
+fn moveFailed(result Result<void, Failure>) String {
+    match result {
+        Ok: ""
+        Err(problem): text.Copy(problem.Text)
+    }
+}
+
+fn planFailed(result Result<MovePlan, Failure>) String {
+    match result {
+        Ok(plan): ""
+        Err(problem): text.Copy(problem.Text)
+    }
+}
+
+test "a home moves only onto an open Key" {
+    const place = settingFor("move-open")
+    var keys = NewSoftKeys()
+    var daemon = serviceFor(place, "")
+    const person = mover("open")
+    expect(planFailed(daemon.MovePlanFor(person, place.drive, MoveToKey())) != "")
+    discard textOf(daemon.Create(&keys, place.drive, "482915"))
+    expect(planFailed(daemon.MovePlanFor(person, place.drive, "sideways")) == "unknown direction")
+    expect(failureName(daemon.Lock(place.drive)) == "")
+    const locked = daemon.MovePlanFor(person, place.drive, MoveToKey())
+    expect(planFailed(locked) == "open the Key with its PIN first")
+}
+
+test "a home moves onto a Key and back" {
+    const place = settingFor("move-both")
+    var keys = NewSoftKeys()
+    var daemon = serviceFor(place, "")
+    const person = mover("both")
+    discard textOf(daemon.Create(&keys, place.drive, "482915"))
+    const plan = daemon.MovePlanFor(person, place.drive, MoveToKey()) else problem {
+        panic(problem.Text)
+    }
+    const heard = place.state + "/progress"
+    const progress = own filedProgress { path = text.Copy(heard) device = text.Copy(place.drive) }
+    expect(moveFailed(RunMove(plan, $progress)) == "")
+    const seen = stateLines(heard)
+    expect(seen.Len() > 0 && seen.At(seen.Len() - 1) == "100")
+    const keyHome = place.drive + "/Data/Home"
+    expect(fileText(keyHome + "/Pictures/sea.jpg") == "waves")
+    expect(MoveState(plan.Destination, plan.Name) == VerifiedPhase())
+    expect(moveFailed(daemon.FinishMoveOf(person, place.drive, MoveToKey(), true)) == "")
+    expect(SortedNames(person.HomeDir).Len() == 0)
+    const back = daemon.MovePlanFor(person, place.drive, MoveFromKey()) else problem {
+        panic(problem.Text)
+    }
+    const quiet = own filedProgress { path = text.Copy(heard) device = "" }
+    expect(moveFailed(RunMove(back, $quiet)) == "")
+    expect(fileText(person.HomeDir + "/Pictures/sea.jpg") == "waves")
+    const second = daemon.FinishMoveOf(person, place.drive, MoveToKey(), true)
+    expect(text.Contains(moveFailed(second), "not checked"))
+    expect(moveFailed(daemon.FinishMoveOf(person, place.drive, MoveFromKey(), false)) == "")
+    expect(fileText(keyHome + "/Pictures/sea.jpg") == "waves")
+    expect(!pathExists(person.HomeDir + "/" + MoveJournal()))
+}

@@ -1,0 +1,167 @@
+package sinty.key
+
+import linux
+import std.text
+import texts
+
+fn block(sys String, name String, parent String, number String, removable bool) void {
+    var disk = sys + "/sys/devices/pci0000:00/usb1/" + parent
+    var flag = "1\n"
+    if !removable {
+        disk = sys + "/sys/devices/pci0000:00/nvme/" + parent
+        flag = "0\n"
+    }
+    MakeAll(disk, 493) else reason {
+        panic(reason)
+    }
+    writeMode(disk + "/removable", bytesOf(flag), 420)
+    const part = disk + "/" + name
+    MakeAll(part, 493) else reason {
+        panic(reason)
+    }
+    writeMode(part + "/partition", bytesOf("1\n"), 420)
+    writeMode(part + "/dev", bytesOf(number + "\n"), 420)
+    const classes = sys + "/sys/class/block"
+    MakeAll(classes, 493) else reason {
+        panic(reason)
+    }
+    must(linux.SymbolicLink(part, classes + "/" + name), "symlink")
+}
+
+// A system with two removable drives, sdb1 holding alex's Key and sdc1
+// a plain one, and a fixed disk that also holds a Key.
+struct drives {
+    sys String
+    state String
+    info String
+    keyDisk String
+    plain String
+}
+
+fn drivesFor(name String) drives {
+    const base = absolute(freshRoot("present-" + name))
+    const sys = base + "/sys"
+    const state = base + "/state"
+    const keyDisk = base + "/keydisk"
+    const plain = base + "/plain"
+    MakeAll(state, 448) else reason {
+        panic(reason)
+    }
+    MakeAll(plain, 448) else reason {
+        panic(reason)
+    }
+    MakeAll(keyDisk, 448) else reason {
+        panic(reason)
+    }
+    match CreateFor(keyDisk, "482915", "alex") {
+        Ok(made): {}
+        Err(error): panic(Describe(error))
+    }
+    block(sys, "sdb1", "sdb", "8:17", true)
+    block(sys, "sdc1", "sdc", "8:33", true)
+    block(sys, "nvme0n1p1", "nvme0n1", "259:1", false)
+    const info = state + "/mountinfo"
+    writeMode(info, bytesOf("22 1 259:1 / / rw - ext4 /dev/nvme0n1p1 rw\n"), 420)
+    SetStateValue(state + "/numbers", "sdb1", "8:17")
+    SetStateValue(state + "/numbers", "sdc1", "8:33")
+    SetStateValue(state + "/disks", "sdb1", keyDisk)
+    SetStateValue(state + "/disks", "sdc1", plain)
+    SetStateValue(state + "/disks", "nvme0n1p1", keyDisk)
+    drives { sys = sys state = state info = info keyDisk = keyDisk plain = plain }
+}
+
+fn scannerFor(place drives) own Service {
+    var config = DefaultConfig()
+    var mounts = texts.NewList()
+    mounts.Append(place.sys + "/run/media/")
+    config.Mounts = mounts
+    config.SysRoot = text.Copy(place.sys)
+    config.MountInfo = text.Copy(place.info)
+    config.PeekDir = place.sys + "/run/sinty-keyd/peek"
+    config.BadgeGrace = 50
+    NewService(
+        $config,
+        NewFakeTPM("pc-a"),
+        true,
+        NewFakeCrypt(place.state),
+        NewFakeMounter(place.state, place.info),
+        NewFakeBadges(place.state)
+    )
+}
+
+fn mountCount(place drives) i32 {
+    StateKeys(place.state + "/mounts").Len()
+}
+
+test "only removable drives with a Key are present" {
+    const place = drivesFor("removable")
+    var daemon = scannerFor(place)
+    daemon.Scan()
+    const found = daemon.Present()
+    expect(found.Len() == 1 && found.Device.At(0) == "/dev/sdb1")
+    expect(found.Owner.At(0) == "alex" && found.State.At(0) == StateLocked())
+    expect(mountCount(place) == 0)
+}
+
+test "an older copy of a Key is reported as one" {
+    const place = drivesFor("copy")
+    var daemon = scannerFor(place)
+    var keys = NewSoftKeys()
+    var key = reopen(place.keyDisk)
+    must2(key.Remember(&daemon.tpm, &keys, "482915", "desk", ""))
+    const old = absolute(freshRoot("present-copy-old"))
+    const data = linux.ReadRange(KeyPath(place.keyDisk), 0, linux.MaxRange()) else {
+        panic("read")
+    }
+    MakeAll(old + "/.sinty-key", 448) else reason {
+        panic(reason)
+    }
+    writeMode(KeyPath(old), data, 384)
+    var again = reopen(place.keyDisk)
+    match again.Unlock(&daemon.tpm, &keys, "482915") {
+        Ok(opened): {}
+        Err(error): panic(Describe(error))
+    }
+    SetStateValue(place.state + "/disks", "sdb1", old)
+    daemon.Scan()
+    const found = daemon.Present()
+    expect(found.Len() == 1 && found.State.At(0) == StateCopy())
+}
+
+test "a stale look at a drive is swept" {
+    const place = drivesFor("stale")
+    var daemon = scannerFor(place)
+    const stale = place.sys + "/run/sinty-keyd/peek/sdc1"
+    MakeAll(stale, 448) else reason {
+        panic(reason)
+    }
+    SetStateValue(place.state + "/mounts", stale, "x")
+    const table = fileText(place.info)
+    const line = "41 1 8:33 / " + stale + " ro - ext4 /dev/sdc1 ro\n"
+    writeMode(place.info, bytesOf(table + line), 420)
+    const mounted = daemon.mountedDevices()
+    expect(mounted.at("8:33") == stale)
+    daemon.Scan()
+    expect(StateValue(place.state + "/mounts", stale) == "")
+}
+
+test "a Key mounted elsewhere that cannot be read is still present" {
+    const place = drivesFor("unreadable")
+    var daemon = scannerFor(place)
+    const root = place.sys + "/run/media/alex/SINTYKEY"
+    MakeAll(root + "/.sinty-key/key.json", 493) else reason {
+        panic(reason)
+    }
+    const table = fileText(place.info)
+    const line = "41 1 8:17 / " + root + " rw - ext4 /dev/sdb1 rw\n"
+    writeMode(place.info, bytesOf(table + line), 420)
+    daemon.Scan()
+    expect(daemon.Present().Device.Contains("/dev/sdb1"))
+}
+
+fn must2(result Result<void, KeyError>) void {
+    match result {
+        Ok: {}
+        Err(error): panic(Describe(error))
+    }
+}
