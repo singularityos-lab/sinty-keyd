@@ -2,7 +2,7 @@ package sinty.key
 
 import busservice
 import gofiles
-import sintytpm
+import sintysystem
 import std.bytes
 import std.text
 import texts
@@ -87,7 +87,7 @@ methods Service {
             return .Err(KeyFailure(error))
         }
         var created = made
-        var none = sintytpm.NewNoTPM()
+        var none = sintysystem.NewNoTPM()
         const opened = created.Key.Unlock(&none, &keys, pin) else error {
             return .Err(KeyFailure(error))
         }

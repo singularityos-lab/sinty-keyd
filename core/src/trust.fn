@@ -4,7 +4,7 @@ import busservice
 import gofiles
 import gojson
 import linux
-import sintytpm
+import sintysystem
 import std.bytes
 import std.format
 import std.io
@@ -408,7 +408,7 @@ methods Service {
             match bumped {
                 Ok(value): {}
                 Err(error): {
-                    return .Err(failed(sintytpm.DescribeTPM(error)))
+                    return .Err(failed(sintysystem.DescribeTPM(error)))
                 }
             }
         }

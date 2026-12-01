@@ -3,7 +3,7 @@ package sinty.key
 import crypto
 import linux
 import sinty.identity
-import sintytpm
+import sintysystem
 import std.bytes
 import std.text
 import texts
@@ -17,7 +17,7 @@ fn identityService(place setting, hardware bool) own Service {
     config.IdentityDir = place.state + "/identity"
     NewService(
         $config,
-        sintytpm.NewFakeTPM("pc-a"),
+        sintysystem.NewFakeTPM("pc-a"),
         hardware,
         NewFakeCrypt(place.state),
         NewFakeMounter(place.state, ""),
@@ -101,7 +101,7 @@ fn identityRound(name String, hardware bool) void {
     }
 }
 
-test "the identity key lives in the sintytpm.TPM and signs sign-in messages" {
+test "the identity key lives in the sintysystem.TPM and signs sign-in messages" {
     identityRound("tpm", true)
 }
 

@@ -2,7 +2,7 @@ package sinty.key
 
 import busservice
 import linux
-import sintytpm
+import sintysystem
 import std.collections
 import std.text
 import texts
@@ -161,7 +161,7 @@ fn noPresentKeys() PresentKeys {
 // The Sinty Key service.
 struct Service {
     config Config
-    tpm own sintytpm.TPM
+    tpm own sintysystem.TPM
     hasTPM bool
     crypt own Crypt
     mounter own Mounter
@@ -251,7 +251,7 @@ struct Service {
 // security keys are passed to each call that needs them.
 fn NewService(
     $config Config,
-    $tpm own sintytpm.TPM,
+    $tpm own sintysystem.TPM,
     hasTPM bool,
     $crypt own Crypt,
     $mounter own Mounter,

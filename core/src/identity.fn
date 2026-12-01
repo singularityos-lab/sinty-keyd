@@ -4,7 +4,7 @@ import crypto
 import gofiles
 import linux
 import sinty.identity
-import sintytpm
+import sintysystem
 import std.bytes
 import std.format
 
@@ -148,7 +148,7 @@ methods Service {
             return .Err(failed("reading random bytes failed"))
         }
         const made = self.tpm.NewSigningKey(auth) else error {
-            return .Err(failed(sintytpm.DescribeTPM(error)))
+            return .Err(failed(sintysystem.DescribeTPM(error)))
         }
         const temporary = startIdentity(directory) else reason {
             return .Err(failed(reason))
@@ -195,7 +195,7 @@ methods Service {
         const directory = self.identityDir(caller)
         if readable(directory, "auth") && readable(directory, "pub") &&
             readable(directory, "priv") {
-            if !self.hasTPM return .Err(failed(sintytpm.DescribeTPM(.Unavailable)))
+            if !self.hasTPM return .Err(failed(sintysystem.DescribeTPM(.Unavailable)))
             const auth = readFile(directory, "auth") else reason {
                 return .Err(failed(reason))
             }
@@ -256,8 +256,8 @@ fn IdentityNeedsConfirm(message bytes.Bytes) Result<bool, Failure> {
     .Ok(identity.Acts(message))
 }
 
-fn signFailure(error sintytpm.TPMError) Failure {
-    const words = sintytpm.DescribeTPM(error)
+fn signFailure(error sintysystem.TPMError) Failure {
+    const words = sintysystem.DescribeTPM(error)
     match error {
         LockedOut: failure("LockedOut", words)
         _: failed(words)

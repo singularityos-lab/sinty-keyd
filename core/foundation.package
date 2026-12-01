@@ -12,7 +12,6 @@ dependency fido2 ^0.1.0 registry foundation
 dependency gofiles ^0.1.1 registry foundation
 dependency gojson ^0.1.0 registry foundation
 dependency linux ^0.1.36 registry foundation
-dependency recoverycode ^0.1.0 registry foundation
-dependency sintytpm ^0.1.0 registry foundation
+dependency sintysystem ^0.1.1 registry foundation
 dependency texts ^0.1.9 registry foundation
 dependency tar ^0.1.0 registry foundation

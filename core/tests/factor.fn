@@ -1,6 +1,6 @@
 package sinty.key
 
-import sintytpm
+import sintysystem
 import std.bytes
 import std.text
 import texts
@@ -33,7 +33,7 @@ test "a Key with security keys needs one of them" {
     const made = newKey("strong")
     const root = text.Copy(made.Key.Root)
     const code = text.Copy(made.Code)
-    var pc = sintytpm.NewFakeTPM("pc-a")
+    var pc = sintysystem.NewFakeTPM("pc-a")
     var keys = softKeys("a b c")
     var first = reopen(root)
     expect(says(first.Remember(&pc, &keys, "482915", "Desk", ""), ""))
@@ -79,7 +79,7 @@ test "a Key with security keys needs one of them" {
         Ok(sealed): expect(texts.Hex(sealed) != master)
         Err(error): expect(false)
     }
-    var other = sintytpm.NewFakeTPM("pc-b")
+    var other = sintysystem.NewFakeTPM("pc-b")
     var guest = reopen(root)
     expect(opens(guest.Unlock(&other, &keys, "482915"), "guest"))
 
@@ -132,7 +132,7 @@ test "a Key with security keys needs one of them" {
 test "the recovery code drops every security key" {
     const made = newKey("drop")
     const root = text.Copy(made.Key.Root)
-    var none = sintytpm.NewNoTPM()
+    var none = sintysystem.NewNoTPM()
     var keys = softKeys("a")
     plug(&keys, "a")
     var adding = reopen(root)
@@ -151,8 +151,8 @@ test "the recovery code drops every security key" {
 test "a first security key drops the seals of other computers" {
     const made = newKey("others")
     const root = text.Copy(made.Key.Root)
-    var here = sintytpm.NewFakeTPM("pc-a")
-    var there = sintytpm.NewFakeTPM("pc-b")
+    var here = sintysystem.NewFakeTPM("pc-a")
+    var there = sintysystem.NewFakeTPM("pc-b")
     var keys = softKeys("a")
     var first = reopen(root)
     expect(says(first.Remember(&here, &keys, "482915", "PC", ""), ""))

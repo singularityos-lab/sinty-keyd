@@ -2,7 +2,7 @@ package sinty.key
 
 import gofiles
 import linux
-import sintytpm
+import sintysystem
 import std.bytes
 import std.text
 import texts
@@ -53,7 +53,7 @@ fn serviceFor(place setting, trust String) own Service {
     config.TrustFile = text.Copy(trust)
     NewService(
         $config,
-        sintytpm.NewFakeTPM("pc-a"),
+        sintysystem.NewFakeTPM("pc-a"),
         true,
         NewFakeCrypt(place.state),
         NewFakeMounter(place.state, ""),

@@ -2,8 +2,7 @@ package sinty.key
 
 import gofiles
 import linux
-import recoverycode
-import sintytpm
+import sintysystem
 import std.bytes
 import std.format
 import texts
@@ -128,7 +127,7 @@ test "recovery codes are written and typed as Go does" {
     while index < lines.Len() {
         const parts = texts.Split(lines.At(index), 32)
         if parts.At(0) == "normalize" {
-            const typed = recoverycode.Normalize("ab cd-ef ghij-klmno pqéz")
+            const typed = sintysystem.NormalizeRecoveryCode("ab cd-ef ghij-klmno pqéz")
             expect(texts.Hex(typed) == parts.At(1))
             seen += 1
         }
@@ -139,7 +138,7 @@ test "recovery codes are written and typed as Go does" {
                 expect(false)
                 return
             }
-            expect(recoverycode.Of(raw) == parts.At(1))
+            expect(sintysystem.RecoveryCodeOf(raw) == parts.At(1))
             seen += 1
         }
         index += 1
@@ -174,7 +173,7 @@ test "a Key made by Go opens here and one made here opens in Go" {
         index += 1
         if parts.At(0) != "created" continue
         seen = true
-        var none = sintytpm.NewNoTPM()
+        var none = sintysystem.NewNoTPM()
         var keys = NewSoftKeys()
         var made = reopen("testdata/go/created")
         const opened = made.Unlock(&none, &keys, "482915") else error {
@@ -193,7 +192,7 @@ test "a Key made by Go opens here and one made here opens in Go" {
     const created = Create(root, "482915") else error {
         panic(Describe(error))
     }
-    var none = sintytpm.NewNoTPM()
+    var none = sintysystem.NewNoTPM()
     var keys = NewSoftKeys()
     var key = reopen(root)
     const master = masterOf(key.Unlock(&none, &keys, "482915"))

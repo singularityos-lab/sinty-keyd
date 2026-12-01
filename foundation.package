@@ -8,6 +8,6 @@ dependency busservice ^0.1.16 registry foundation
 dependency dbus ^0.1.4 registry foundation
 dependency flags ^0.1.0 registry foundation
 dependency linux ^0.1.36 registry foundation
-dependency sintytpm ^0.1.0 registry foundation
+dependency sintysystem ^0.1.1 registry foundation
 dependency sysfiles ^0.1.4 registry foundation
 dependency texts ^0.1.9 registry foundation

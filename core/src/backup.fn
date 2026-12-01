@@ -4,7 +4,7 @@ import crypto
 import gofiles
 import gojson
 import linux
-import recoverycode
+import sintysystem
 import std.bytes
 import std.text
 import tar
@@ -622,7 +622,8 @@ fn OpenBackup(descriptor i32, code String) Result<own OpenedBackup, BackupError>
     const meta = readMeta(descriptor) else error {
         return .Err(error)
     }
-    const master = Unwrap(blobBytes(meta.Recovery), recoverycode.Normalize(code)) else error {
+    const typed = sintysystem.NormalizeRecoveryCode(code)
+    const master = Unwrap(blobBytes(meta.Recovery), typed) else error {
         match error {
             WrongSecret: {
                 return .Err(.WrongCode)

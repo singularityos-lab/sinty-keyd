@@ -2,7 +2,7 @@ package sinty.key
 
 import gofiles
 import linux
-import sintytpm
+import sintysystem
 import std.fs
 import std.text
 import texts
@@ -110,11 +110,11 @@ test "a Key unlocks as a guest with its PIN" {
         Ok(again): expect(false)
         Err(error): expect(Describe(error) == "this drive is already a Sinty Key")
     }
-    var none = sintytpm.NewNoTPM()
+    var none = sintysystem.NewNoTPM()
     var keys = nobody()
     var key = reopen(root)
     expect(opens(key.Unlock(&none, &keys, "482915"), "guest"))
-    var pc = sintytpm.NewFakeTPM("pc-a")
+    var pc = sintysystem.NewFakeTPM("pc-a")
     var wrong = reopen(root)
     expect(refuses(wrong.Unlock(&pc, &keys, "000000"), "wrong PIN"))
     match Create(freshRoot("short"), "12") {
@@ -126,8 +126,8 @@ test "a Key unlocks as a guest with its PIN" {
 test "a remembered computer unlocks through its TPM" {
     const made = newKey("remembered")
     const root = text.Copy(made.Key.Root)
-    var a = sintytpm.NewFakeTPM("pc-a")
-    var none = sintytpm.NewNoTPM()
+    var a = sintysystem.NewFakeTPM("pc-a")
+    var none = sintysystem.NewNoTPM()
     var keys = nobody()
     var key = reopen(root)
     expect(says(key.Remember(&a, &keys, "482915", "Desk", "amd"), ""))
@@ -148,7 +148,7 @@ test "a remembered computer unlocks through its TPM" {
     expect(at >= 0 && seen.Header.Slots.Name.At(at) == "Desk")
     expect(seen.Header.Slots.Firmware.At(at) == "amd")
     expect(seen.Header.Slots.GenerationAt(at) == 2)
-    var b = sintytpm.NewFakeTPM("pc-b")
+    var b = sintysystem.NewFakeTPM("pc-b")
     var other = reopen(root)
     expect(opens(other.Unlock(&b, &keys, "482915"), "guest"))
 }
@@ -156,8 +156,8 @@ test "a remembered computer unlocks through its TPM" {
 test "an older copy of a Key is refused" {
     const made = newKey("copy")
     const root = text.Copy(made.Key.Root)
-    var a = sintytpm.NewFakeTPM("pc-a")
-    var b = sintytpm.NewFakeTPM("pc-b")
+    var a = sintysystem.NewFakeTPM("pc-a")
+    var b = sintysystem.NewFakeTPM("pc-b")
     var keys = nobody()
     var key = reopen(root)
     expect(says(key.Remember(&a, &keys, "482915", "Desk", ""), ""))
@@ -180,8 +180,8 @@ test "an older copy of a Key is refused" {
 test "the PIN changes on every remembered computer" {
     const made = newKey("pin")
     const root = text.Copy(made.Key.Root)
-    var a = sintytpm.NewFakeTPM("pc-a")
-    var b = sintytpm.NewFakeTPM("pc-b")
+    var a = sintysystem.NewFakeTPM("pc-a")
+    var b = sintysystem.NewFakeTPM("pc-b")
     var keys = nobody()
     var key = reopen(root)
     expect(says(key.Remember(&a, &keys, "482915", "Desk", ""), ""))
@@ -209,7 +209,7 @@ test "the PIN changes on every remembered computer" {
 test "the recovery code sets a new PIN" {
     const made = newKey("recover")
     const root = text.Copy(made.Key.Root)
-    var none = sintytpm.NewNoTPM()
+    var none = sintysystem.NewNoTPM()
     var keys = nobody()
     var wrong = reopen(root)
     const bad = wrong.Recover(&none, "AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", "246810")
@@ -226,7 +226,7 @@ test "the recovery code sets a new PIN" {
 test "a changed header is refused" {
     const made = newKey("tampered")
     const root = text.Copy(made.Key.Root)
-    var a = sintytpm.NewFakeTPM("pc-a")
+    var a = sintysystem.NewFakeTPM("pc-a")
     var keys = nobody()
     var key = reopen(root)
     expect(says(key.Remember(&a, &keys, "482915", "Desk", ""), ""))
@@ -243,7 +243,7 @@ test "a changed header is refused" {
 test "a forgotten computer unlocks as a guest" {
     const made = newKey("forget")
     const root = text.Copy(made.Key.Root)
-    var a = sintytpm.NewFakeTPM("pc-a")
+    var a = sintysystem.NewFakeTPM("pc-a")
     var keys = nobody()
     var key = reopen(root)
     expect(says(key.Remember(&a, &keys, "482915", "Desk", ""), ""))
