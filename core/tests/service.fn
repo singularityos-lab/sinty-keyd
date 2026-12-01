@@ -207,7 +207,7 @@ test "forgetting this computer stops trusting the Key" {
     expect(deviceCount(daemon) == 0)
 }
 
-test "the trusted list is written as Go writes it" {
+test "the trusted list is written in the recorded layout" {
     var list = noTrust()
     list.add("key", "b", "KEY", 7, 10, 20)
     list.add("identity", "a", "phone", 0, 1, 2)

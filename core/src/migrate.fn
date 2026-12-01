@@ -110,8 +110,8 @@ fn namesIn(root linux.Root, path String) Result<texts.List, MoveError> {
     .Ok(names)
 }
 
-// Lists every path of a tree beneath a root in the order Go's
-// fs.WalkDir visits them, leaving out the journal, the cache and parts.
+// Lists every path of a tree beneath a root in lexical order, depth
+// first, leaving out the journal, the cache and parts.
 fn walkPaths(root linux.Root, directory String, &out texts.List) Result<void, MoveError> {
     const names = namesIn(root, directory) else error {
         return .Err(error)

@@ -63,8 +63,7 @@ struct Unlocked {
     Mode String
 }
 
-// Returns the time now as Go writes it for the key file: UTC, to the
-// second.
+// Returns the time now as the key file holds it: UTC, to the second.
 fn NowText() String {
     const seconds = linux.ClockMicroseconds() / 1000000
     const signed = i64.From(seconds) else {

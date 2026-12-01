@@ -34,7 +34,7 @@ enum BadgeError {
     Unverified(detail String)
     // The badge account's id is taken by another account.
     Taken
-    // A file operation failed, in Go's words.
+    // A file operation failed, with the reason.
     Failed(reason String)
 }
 
@@ -108,7 +108,7 @@ fn contentOf(path String) String {
 }
 
 fn onVerity(sysroot String) bool {
-    const block = joinPath(sysroot, "sys/block")
+    const block = join(sysroot, "sys/block")
     const names = gofiles.SortedNames(block)
     var index = 0
     while index < names.Len() {
@@ -130,14 +130,14 @@ fn onVerity(sysroot String) bool {
 // Checks that this computer runs a verified system: a root hash on the
 // kernel command line, kernel lockdown on, and the root on dm-verity.
 fn BadgeVerified(sysroot String) Result<void, BadgeError> {
-    const cmdline = linux.ReadRange(joinPath(sysroot, "proc/cmdline"), 0, linux.MaxRange()) else {
+    const cmdline = linux.ReadRange(join(sysroot, "proc/cmdline"), 0, linux.MaxRange()) else {
         return .Err(.Unverified(""))
     }
     const hash = lastRootHash(texts.Lossy(cmdline))
     if text.ByteLen(hash) < 64 {
         return .Err(.Unverified("no root hash on the kernel command line"))
     }
-    const lockdown = contentOf(joinPath(sysroot, "sys/kernel/security/lockdown"))
+    const lockdown = contentOf(join(sysroot, "sys/kernel/security/lockdown"))
     const locked = text.Contains(lockdown, "[integrity]") ||
         text.Contains(lockdown, "[confidentiality]")
     if !locked return .Err(.Unverified("kernel lockdown is off"))
@@ -164,7 +164,7 @@ fn writeAtomic(path String, data bytes.Bytes, mode u32) Result<void, String> {
                         widen(owner.Group)
                     ) {
                         Ok: {}
-                        // Go ignores a failed Chown here too.
+                        // A file the user cannot own stays readable as it is.
                         Err(error): {}
                     }
                 }
@@ -172,7 +172,7 @@ fn writeAtomic(path String, data bytes.Bytes, mode u32) Result<void, String> {
             }
             match linux.ChangeDescriptorMode(descriptor, found.Mode & 511) {
                 Ok: {}
-                // Go ignores a failed Chmod here too.
+                // A mode that cannot be set leaves the file as it is.
                 Err(error): {}
             }
         }
@@ -227,7 +227,7 @@ fn finishAtomic(
 }
 
 fn lockAccounts(etc String) Result<i32, BadgeError> {
-    const path = joinPath(etc, ".pwd.lock")
+    const path = join(etc, ".pwd.lock")
     const flags = linux.WriteOnlyFlag() | linux.CreateFlag()
     const descriptor = linux.OpenFile(path, flags, 384) else error {
         return .Err(.Failed(gofiles.PathFailure("open", path, error)))
@@ -322,7 +322,7 @@ fn idTaken(etc String) Result<bool, BadgeError> {
     while table < names.Len() {
         const name = names.At(table)
         table += 1
-        const lines = readLines(joinPath(etc, name)) else error {
+        const lines = readLines(join(etc, name)) else error {
             return .Err(error)
         }
         var index = 0
@@ -372,7 +372,7 @@ fn addLocked(etc String, owner String) Result<void, BadgeError> {
     while table < names.Len() {
         const name = names.At(table)
         table += 1
-        const path = joinPath(etc, name)
+        const path = join(etc, name)
         const lines = readLines(path) else error {
             return .Err(error)
         }
@@ -402,7 +402,7 @@ fn removeLocked(etc String) Result<void, BadgeError> {
     while table < names.Len() {
         const name = names.At(table)
         table += 1
-        const path = joinPath(etc, name)
+        const path = join(etc, name)
         const lines = readLines(path) else error {
             return .Err(error)
         }

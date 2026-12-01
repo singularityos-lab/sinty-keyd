@@ -5,14 +5,6 @@ import std.fs
 import std.text
 import texts
 
-// Joins two path parts as Go's filepath.Join does.
-fn joinPath(left String, right String) String {
-    var parts = texts.NewList()
-    parts.Append(text.Copy(left))
-    parts.Append(text.Copy(right))
-    texts.JoinPath(parts)
-}
-
 fn readTrimmed(path String) Option<String> {
     const data = linux.ReadRange(path, 0, linux.MaxRange()) else {
         return .None
@@ -31,7 +23,7 @@ fn vendorFamily(vendor String) String {
 // per computer: nvidia, amd or intel in that order of preference among
 // the display controllers, generic when there is none of them.
 fn FirmwareFamily(root String) String {
-    const directory = joinPath(root, "sys/bus/pci/devices")
+    const directory = join(root, "sys/bus/pci/devices")
     var found = texts.NewList()
     match fs.OpenDir(directory) {
         Ok(opened): {
@@ -86,7 +78,7 @@ fn ComputerName(root String) String {
     files.Append("board_name")
     var index = 0
     while index < files.Len() {
-        const path = joinPath(root, "sys/class/dmi/id/" + files.At(index))
+        const path = join(root, "sys/class/dmi/id/" + files.At(index))
         index += 1
         match readTrimmed(path) {
             Some(name): {
@@ -96,7 +88,7 @@ fn ComputerName(root String) String {
             None: {}
         }
     }
-    match readTrimmed(joinPath(root, "etc/hostname")) {
+    match readTrimmed(join(root, "etc/hostname")) {
         Some(name): {
             if name != "" return name
         }

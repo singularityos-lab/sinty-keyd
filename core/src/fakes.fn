@@ -173,7 +173,7 @@ fn emptyDirectory(directory String) Result<void, String> {
     .Ok
 }
 
-// A mount stand-in for tests, as the Go tests' fakeMounter: mounting
+// A mount stand-in for tests: mounting
 // copies the tree of a disk onto the directory, unmounting empties it.
 // Its state directory holds `disks` (device name, source tree), `numbers`
 // (device name, major:minor), `mounts` (directory, source tree) and

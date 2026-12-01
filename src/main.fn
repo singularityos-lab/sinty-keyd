@@ -16,7 +16,7 @@ fn note(message String) void {
     discard io.WriteStderrText("sinty-keyd: " + message + "\n")
 }
 
-// Ends the program the way Go's log.Fatalf does.
+// Logs a message and gives the exit status of a failure.
 fn fatal(message String) i32 {
     note(message)
     1

@@ -10,8 +10,7 @@ fn octalDigit(code u64) bool {
     code >= 48 && code <= 55
 }
 
-// Undoes the octal escapes the kernel writes in mount points, as the Go
-// original does. Bytes that do not make UTF-8 become U+FFFD.
+// Undoes the octal escapes the kernel writes in mount points. Bytes that do not make UTF-8 become U+FFFD.
 fn UnescapeMount(path String) String {
     if !text.Contains(path, "\\") return text.Copy(path)
     const size = text.ByteLen(path)
@@ -88,7 +87,7 @@ fn mountPoints(path String) Result<texts.List, String> {
 // Reports whether a root is still on a removable drive: the nearest
 // mount point above it must lie strictly under one of the media roots.
 fn StillMounted(root String, points texts.List, roots texts.List) bool {
-    var path = cleanPath(root)
+    var path = texts.CleanPath(root)
     while true {
         if points.Contains(path) return underMedia(path, roots)
         if path == "/" || path == "." return false

@@ -28,7 +28,7 @@ fn hexText(value String) String {
 }
 
 fn written(name String, mac String) String {
-    const root = "testdata/go/" + name
+    const root = "testdata/recorded/" + name
     const data = linux.ReadRange(KeyPath(root), 0, 1048576) else {
         return "unreadable"
     }
@@ -54,7 +54,7 @@ fn written(name String, mac String) String {
 }
 
 fn readLine(index i32) String {
-    const root = "testdata/go/in" + format.I32(index)
+    const root = "testdata/recorded/in" + format.I32(index)
     const header = ReadHeader(root) else error {
         return "read in" + format.I32(index) + " error " +
             hexText(DescribeFile(error))
@@ -72,8 +72,8 @@ fn readLine(index i32) String {
     "read in" + format.I32(index) + " ok " + hexText(body) + " " + signed.MAC
 }
 
-test "key files match the ones Go writes, byte for byte" {
-    const lines = texts.Lines(fileText("testdata/go/go.txt"))
+test "key files match the recorded ones, byte for byte" {
+    const lines = texts.Lines(fileText("testdata/recorded/expected.txt"))
     var index = 0
     while index < lines.Len() {
         const line = lines.At(index)
@@ -86,8 +86,8 @@ test "key files match the ones Go writes, byte for byte" {
     expect(index > 4)
 }
 
-test "headers read as Go reads them" {
-    const lines = texts.Lines(fileText("testdata/go/go.txt"))
+test "headers read as recorded" {
+    const lines = texts.Lines(fileText("testdata/recorded/expected.txt"))
     var index = 0
     var read = 0
     var wrong = ""
@@ -113,15 +113,15 @@ test "headers read as Go reads them" {
     }
     expect(wrong == "")
     expect(read == 16)
-    const missing = ReadHeader("testdata/go/missing") else error {
+    const missing = ReadHeader("testdata/recorded/missing") else error {
         expect(DescribeFile(error) == "not a Sinty Key")
         return
     }
     expect(false)
 }
 
-test "recovery codes are written and typed as Go does" {
-    const lines = texts.Lines(fileText("testdata/go/go.txt"))
+test "recovery codes are written and typed as recorded" {
+    const lines = texts.Lines(fileText("testdata/recorded/expected.txt"))
     var index = 0
     var seen = 0
     while index < lines.Len() {
@@ -164,8 +164,8 @@ test "a wrapped key opens only with its secret" {
     }
 }
 
-test "a Key made by Go opens here and one made here opens in Go" {
-    const lines = texts.Lines(fileText("testdata/go/go.txt"))
+test "a recorded Key opens here and one made here is written for an outside check" {
+    const lines = texts.Lines(fileText("testdata/recorded/expected.txt"))
     var index = 0
     var seen = false
     while index < lines.Len() {
@@ -175,13 +175,13 @@ test "a Key made by Go opens here and one made here opens in Go" {
         seen = true
         var none = sintysystem.NewNoTPM()
         var keys = NewSoftKeys()
-        var made = reopen("testdata/go/created")
+        var made = reopen("testdata/recorded/created")
         const opened = made.Unlock(&none, &keys, "482915") else error {
             panic(Describe(error))
         }
         expect(texts.Hex(opened.Master) == parts.At(2))
         expect(texts.Hex(DataKey(opened.Master)) == parts.At(3))
-        const copied = copyKey("testdata/go/created", "go-recover")
+        const copied = copyKey("testdata/recorded/created", "recorded-recover")
         var lost = reopen(copied)
         expect(says(lost.Recover(&none, parts.At(1), "246810"), ""))
         var recovered = reopen(copied)

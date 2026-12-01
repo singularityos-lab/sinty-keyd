@@ -41,8 +41,8 @@ fn readable(directory String, name String) bool {
     }
 }
 
-// Removes a path and everything beneath it as Go's os.RemoveAll does: a
-// path that is not there is fine.
+// Removes a path and everything beneath it; a path that is not there
+// is fine.
 fn removeAll(path String) Result<void, String> {
     const root = linux.OpenRoot(directoryOf(path)) else error {
         if linux.ErrorNumber(error) == 2 return .Ok

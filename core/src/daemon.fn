@@ -57,8 +57,8 @@ fn DefaultConfig() Config {
     }
 }
 
-// A signal or a property change waiting to be sent, in the order the Go
-// original sends them.
+// A signal or a property change waiting to be sent, kept in the order
+// it happened.
 struct Note {
     // Tells a property change from a signal.
     Property bool
@@ -237,7 +237,7 @@ struct Service {
     // Resolves where a Key is, refusing anything that is not strictly
     // inside one of the removable media directories.
     fn place(self, root String) Result<String, Failure> {
-        const clean = cleanPath(root)
+        const clean = texts.CleanPath(root)
         if !isAbsolute(clean) return .Err(placeRefused())
         const real = linux.EvalSymlinks(clean) else reason {
             return .Err(failed(reason))

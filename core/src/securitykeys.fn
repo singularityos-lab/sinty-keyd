@@ -81,7 +81,7 @@ struct HIDKeys implements SecurityKeys {
         while index < found.Len() {
             match fido2.OpenHID(self.SysRoot + "/" + found.At(index)) {
                 Ok(device): out.Enqueue($device)
-                // A device that cannot be opened is skipped, as in Go.
+                // A device that cannot be opened is skipped.
                 Err(problem): {}
             }
             index += 1

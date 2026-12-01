@@ -32,7 +32,7 @@ enum FileError {
     Tampered
     // A newer system made the key.
     Newer
-    // A file operation failed, worded as Go words it.
+    // A file operation failed, with the reason.
     Failed(reason String)
 }
 
@@ -47,10 +47,10 @@ fn DescribeFile(error FileError) String {
 }
 
 // The computers a Key remembers, one entry per computer, kept as parallel
-// lists. Byte fields hold hexadecimal, or "-" for Go's nil; times hold the
-// RFC 3339 text Go writes for them.
+// lists. Byte fields hold hexadecimal, or "-" for a field written as
+// null; times hold RFC 3339 text.
 struct Slots {
-    // Tells that the list is Go's nil, written as null.
+    // Tells that the list is written as null.
     Null bool
     // Lists the fingerprints of the computers.
     PC texts.List
@@ -203,7 +203,7 @@ fn numberOf(value String) u64 {
 }
 
 // The header of a key file. Byte fields hold hexadecimal, or "-" for
-// Go's nil.
+// a field written as null.
 struct Header {
     // Holds the format number.
     Format i64
@@ -337,7 +337,7 @@ fn writeFactors(&out gojson.Writer, factors Factors) void {
     out.CloseList()
 }
 
-// Writes a header as Go's encoding/json writes the struct, without the
+// Writes a header as JSON in field order, without the
 // MAC when `withMAC` is false.
 fn headerWriter(header Header, withMAC bool) gojson.Writer {
     var out = gojson.NewWriter()

@@ -49,25 +49,6 @@ fn requestFor(call dbus.Message, caller i64, hasTPM bool, state String) String {
     request + "\ncaller " + format.I64(caller) + "\ntpm " + tpm + "\n" + state
 }
 
-fn writeAll(descriptor i32, data String) bool {
-    var rest = bytes.FromText(data)
-    var more = true
-    while more {
-        const size = rest.Len() else {
-            return false
-        }
-        if size == 0 return true
-        const written = linux.WriteSome(descriptor, rest) else {
-            return false
-        }
-        const left = rest.Slice(written, size) else {
-            return false
-        }
-        rest = left
-    }
-    true
-}
-
 methods Daemon {
     fn startJob(&self, call dbus.Message, caller i64) void {
         var descriptor = 0 - 1
@@ -155,11 +136,14 @@ methods Daemon {
                 return .Err("fork/exec /proc/self/exe: " + reason)
             }
         }
-        const sent = writeAll(input.Writer, request)
+        const sent = linux.WriteAll(input.Writer, bytes.FromText(request))
         linux.CloseDescriptor(input.Writer)
-        if !sent {
-            // The job reads an incomplete request and fails on it.
-            discard linux.Signal(id, 9)
+        match sent {
+            Ok: {}
+            Err(error): {
+                // The job reads an incomplete request and fails on it.
+                discard linux.Signal(id, 9)
+            }
         }
         // A blocking read only slows the loop down; the job is read
         // whole either way.

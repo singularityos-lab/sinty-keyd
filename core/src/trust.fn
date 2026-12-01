@@ -172,7 +172,7 @@ fn noTrust() trustList {
     }
 }
 
-// One trusted device being read: its fields as Go fills them.
+// One trusted device being read, field by field.
 struct trustEntry {
     kind String
     id String

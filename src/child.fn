@@ -35,8 +35,7 @@ fn say(line String) void {
     discard io.WriteStdoutText(line + "\n")
 }
 
-// Reaches the disk health service over the system bus, as the Go
-// original does.
+// Reaches the disk health service over the system bus.
 struct BusHealth implements key.Health {
     bus own busservice.Bus
 

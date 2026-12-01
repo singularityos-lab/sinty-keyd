@@ -75,8 +75,7 @@ methods Service {
         self.SyncStartup(&progress, device, SyncComputer())
     }
 
-    // Moves a home between this computer and a Key: MoveHome of the Go
-    // original.
+    // Moves a home between this computer and a Key.
     fn MoveHome(
         self,
         $progress own DriveProgress,

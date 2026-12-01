@@ -67,8 +67,7 @@ fn walType() String {
         "\"json:\\\"rootfs\\\"\" }"
 }
 
-// Reads the version a deployment journal says is installed, as the Go
-// original's walVersion.
+// Reads the version a deployment journal says is installed.
 fn WalVersion(path String) Result<String, String> {
     const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
         return .Err(gofiles.PathFailure("open", path, error))

@@ -250,7 +250,7 @@ test "a scan leaves the mounts of a running sync and sweeps stale ones" {
     expect(StateValue(setup.place.state + "/mounts", data) == "")
 }
 
-test "versions and deployment journals are read as Go reads them" {
+test "versions and deployment journals are read with their errors" {
     match VersionNumber("v12") {
         Ok(number): expect(number == 12)
         Err(reason): expect(false)

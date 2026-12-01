@@ -156,7 +156,7 @@ fn NewKernelCrypt() own KernelCrypt {
 }
 
 // Why a mount or an unmount failed: its text, and the error number it
-// wraps, which Go's errors.Is matches, or 0.
+// wraps, or 0.
 struct MountError {
     // Holds the text.
     Text String
@@ -269,17 +269,12 @@ fn hasPrefix(value String, prefix String) bool {
     text.StartsWith(value, prefix)
 }
 
-// Cleans a path as Go's filepath.Clean does.
-fn cleanPath(path String) String {
-    texts.CleanPath(path)
-}
-
 fn isAbsolute(path String) bool {
     texts.ByteAt(path, 0) == 47
 }
 
 fn baseName(path String) String {
-    const clean = cleanPath(path)
+    const clean = texts.CleanPath(path)
     const size = text.ByteLen(clean)
     if clean == "/" return "/"
     var index = size
@@ -293,7 +288,7 @@ fn baseName(path String) String {
 }
 
 fn directoryOf(path String) String {
-    const clean = cleanPath(path)
+    const clean = texts.CleanPath(path)
     const size = text.ByteLen(clean)
     var index = size
     while index > 0 {
@@ -306,29 +301,11 @@ fn directoryOf(path String) String {
     "."
 }
 
-// Joins path parts and cleans the result, as Go's filepath.Join does.
-fn joinAll(parts texts.List) String {
-    var out = ""
-    var index = 0
-    while index < parts.Len() {
-        const part = parts.At(index)
-        index += 1
-        if part == "" continue
-        if out == "" {
-            out = text.Copy(part)
-            continue
-        }
-        out += "/" + part
-    }
-    if out == "" return ""
-    cleanPath(out)
-}
-
 fn join(left String, right String) String {
     var parts = texts.NewList()
     parts.Append(text.Copy(left))
     parts.Append(text.Copy(right))
-    joinAll(parts)
+    texts.JoinPath(parts)
 }
 
 // Reports whether a mount point lies strictly below one of the media
@@ -346,7 +323,7 @@ fn underMedia(point String, roots texts.List) bool {
 
 // Reads the owner from a path under /run/media/<owner>/, or nothing.
 fn OwnerOf(root String) String {
-    const clean = cleanPath(root)
+    const clean = texts.CleanPath(root)
     if !hasPrefix(clean, "/run/media/") return ""
     const rest = texts.Slice(clean, 11, text.ByteLen(clean))
     var index u64 = 0

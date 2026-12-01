@@ -204,7 +204,7 @@ fn metaText(id String, recovery String, salt bytes.Bytes) String {
     written
 }
 
-// Walks a directory as Go's filepath.WalkDir does, in lexical order
+// Walks a directory in lexical order
 // without following links, and writes every directory, regular file and
 // symbolic link into an archive.
 struct archiver {
@@ -481,8 +481,7 @@ fn metaBlob(
     }
 }
 
-// Reads the magic and the metadata at the start of a backup, as the Go
-// original's ReadMeta does, and gives the metadata and its raw bytes.
+// Reads the magic and the metadata at the start of a backup, and gives the metadata and its raw bytes.
 fn readMeta(descriptor i32) Result<BackupMeta, BackupError> {
     const head = readExactly(descriptor, 20) else reason {
         return .Err(.NotBackup)
@@ -616,8 +615,7 @@ struct OpenedBackup {
     Stream own BackupStream
 }
 
-// Opens a backup read from a descriptor with a recovery code, as the Go
-// original's Open does.
+// Opens a backup read from a descriptor with a recovery code.
 fn OpenBackup(descriptor i32, code String) Result<own OpenedBackup, BackupError> {
     const meta = readMeta(descriptor) else error {
         return .Err(error)
@@ -655,7 +653,7 @@ fn OpenBackup(descriptor i32, code String) Result<own OpenedBackup, BackupError>
 }
 
 // Reports whether a slash-separated path stays inside the directory it
-// is relative to, as Go's filepath.IsLocal does on Unix.
+// is relative to: not absolute, not empty, and never climbing out with `..`.
 fn IsLocal(path String) bool {
     if path == "" || texts.ByteAt(path, 0) == 47 return false
     const parts = texts.Split(path, 47)
@@ -675,8 +673,7 @@ fn IsLocal(path String) bool {
     cleaned != ".." && texts.Slice(cleaned, 0, 3) != "../"
 }
 
-// Returns all but the last element of a path, cleaned, as Go's
-// filepath.Dir does.
+// Returns all but the last element of a path, cleaned.
 fn DirOf(path String) String {
     var index = text.ByteLen(path)
     while index > 0 && texts.ByteAt(path, index - 1) != 47 {
@@ -720,7 +717,7 @@ struct extractor {
         .Ok
     }
 
-    // Makes a directory and the ones above it, as Go's os.MkdirAll does.
+    // Makes a directory and the ones above it.
     fn makeAll(&self, name String, mode u32) Result<void, BackupError> {
         match self.root.MakeAll(name, mode) {
             Ok: .Ok
@@ -753,7 +750,7 @@ struct extractor {
         }
         match self.root.SetTimes(name, header.ModifiedSeconds, header.ModifiedNanoseconds) {
             Ok: {}
-            // Go ignores a failed Chtimes here too.
+            // A file whose times cannot be set keeps the time it was written.
             Err(error): {}
         }
         .Ok
@@ -807,8 +804,7 @@ fn drain(&stream BackupStream) Result<void, BackupError> {
     .Ok
 }
 
-// Writes the content of an opened backup beneath a directory, as the Go
-// original's Extract does.
+// Writes the content of an opened backup beneath a directory.
 fn ExtractBackup(&stream BackupStream, directory String) Result<void, BackupError> {
     var reader = tar.NewReader()
     var work = extractor {

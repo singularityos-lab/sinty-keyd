@@ -63,7 +63,7 @@ fn skippedBlock(name String) bool {
 enum readFailure {
     // There is no Key there.
     NoKey
-    // A file is missing, which Go's errors.Is matches to os.ErrNotExist.
+    // A file is missing.
     Missing
     // Anything else, in words.
     Other(reason String)
