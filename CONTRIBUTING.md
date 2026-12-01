@@ -5,8 +5,9 @@
 ```bash
 git clone https://github.com/singularityos-lab/sinty-keyd
 cd sinty-keyd
-go build ./...
-go test ./...
+make build
+make test
+make check
 ```
 
 ## Guidelines
