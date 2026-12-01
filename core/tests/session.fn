@@ -1,13 +1,14 @@
 package sinty.key
 
+import gofiles
 import linux
-import std.text
 import texts
+import std.text
 
 fn badgeSystem(name String) drives {
     const place = drivesFor("badge-" + name)
     const etc = place.sys + "/etc"
-    MakeAll(etc, 493) else reason {
+    gofiles.MakeAll(etc, 493) else reason {
         panic(reason)
     }
     writeMode(etc + "/passwd", bytesOf("root:x:0:0:root:/root:/bin/bash\n"), 420)

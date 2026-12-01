@@ -1,10 +1,12 @@
 package sinty.key
 
-import recoverycode
+import gofiles
 import linux
+import recoverycode
+import sintytpm
+import texts
 import std.bytes
 import std.format
-import texts
 
 fn master() own bytes.Bytes {
     const made = texts.FromHex(
@@ -102,8 +104,11 @@ test "headers read as Go reads them" {
         index += 1
     }
     if wrong != "" {
-        match WriteReplacing(scratch(""), ".wrong-", scratch("out-wrong"), wrong) {
+        const report = bytes.FromText(wrong)
+        const out = scratch("out-wrong")
+        match gofiles.WriteReplacing(scratch(""), ".wrong-", out, report) {
             Ok: {}
+            // The report only helps reading a failure; the test fails anyway.
             Err(reason): {}
         }
     }
@@ -169,7 +174,7 @@ test "a Key made by Go opens here and one made here opens in Go" {
         index += 1
         if parts.At(0) != "created" continue
         seen = true
-        var none = NewNoTPM()
+        var none = sintytpm.NewNoTPM()
         var keys = NewSoftKeys()
         var made = reopen("testdata/go/created")
         const opened = made.Unlock(&none, &keys, "482915") else error {
@@ -188,11 +193,11 @@ test "a Key made by Go opens here and one made here opens in Go" {
     const created = Create(root, "482915") else error {
         panic(Describe(error))
     }
-    var none = NewNoTPM()
+    var none = sintytpm.NewNoTPM()
     var keys = NewSoftKeys()
     var key = reopen(root)
     const master = masterOf(key.Unlock(&none, &keys, "482915"))
-    WriteFileMode(scratch("out-made-here.txt"), bytes.FromText(master), 420) else reason {
+    gofiles.WriteFileMode(scratch("out-made-here.txt"), bytes.FromText(master), 420) else reason {
         panic(reason)
     }
 }

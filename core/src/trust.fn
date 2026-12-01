@@ -1,13 +1,15 @@
 package sinty.key
 
 import busservice
+import gofiles
 import gojson
 import linux
+import sintytpm
+import texts
 import std.bytes
 import std.format
 import std.io
 import std.text
-import texts
 
 // Names the kind of a trusted Sinty Key.
 fn KindKey() String {
@@ -318,11 +320,11 @@ methods Service {
         const data = list.encoded() else reason {
             return .Err(reason)
         }
-        MakeAll(directoryOf(self.config.TrustFile), 448) else reason {
+        gofiles.MakeAll(directoryOf(self.config.TrustFile), 448) else reason {
             return .Err(reason)
         }
         const fresh = self.config.TrustFile + ".new"
-        WriteFileMode(fresh, bytes.FromText(data), 384) else reason {
+        gofiles.WriteFileMode(fresh, bytes.FromText(data), 384) else reason {
             return .Err(reason)
         }
         linux.Rename(fresh, self.config.TrustFile) else error {
@@ -406,7 +408,7 @@ methods Service {
             match bumped {
                 Ok(value): {}
                 Err(error): {
-                    return .Err(failed(DescribeTPM(error)))
+                    return .Err(failed(sintytpm.DescribeTPM(error)))
                 }
             }
         }

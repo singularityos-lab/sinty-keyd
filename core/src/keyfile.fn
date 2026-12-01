@@ -1,12 +1,14 @@
 package sinty.key
 
 import crypto
+import gofiles
 import gojson
 import linux
+import sintytpm
+import texts
 import std.bytes
 import std.format
 import std.text
-import texts
 
 // Holds the key file format with security keys.
 fn FormatStrong() i64 {
@@ -43,12 +45,6 @@ fn DescribeFile(error FileError) String {
         Newer: "key was made by a newer system"
         Failed(reason): text.Copy(reason)
     }
-}
-
-// Words a failed file operation the way Go's os package does.
-fn PathFailure(operation String, path String, error linux.Error) String {
-    operation + " " + path + ": " +
-        linux.ErrorText(linux.ErrorNumber(error))
 }
 
 // The computers a Key remembers, one entry per computer, kept as parallel
@@ -831,7 +827,7 @@ fn ReadHeader(root String) Result<Header, FileError> {
         if linux.ErrorNumber(error) == 21 {
             operation = "read"
         }
-        return .Err(.Failed(PathFailure(operation, path, error)))
+        return .Err(.Failed(gofiles.PathFailure(operation, path, error)))
     }
     ParseHeader(data)
 }
@@ -840,13 +836,14 @@ fn ReadHeader(root String) Result<Header, FileError> {
 // line, through a temporary file that is synced and renamed into place.
 fn WriteHeader(root String, header Header) Result<void, FileError> {
     const directory = root + "/.sinty-key"
-    MakeAll(directory, 448) else reason {
+    gofiles.MakeAll(directory, 448) else reason {
         return .Err(.Failed(reason))
     }
     const body = headerWriter(header, true).Indented("", "  ") else problem {
         return .Err(.Failed(problem))
     }
-    WriteReplacing(directory, ".key-", KeyPath(root), body + "\n") else reason {
+    const content = bytes.FromText(body + "\n")
+    gofiles.WriteReplacing(directory, ".key-", KeyPath(root), content) else reason {
         return .Err(.Failed(reason))
     }
     .Ok

@@ -1,5 +1,6 @@
 package sinty.key
 
+import gofiles
 import linux
 import std.text
 
@@ -9,7 +10,7 @@ test "a Key is backed up and restored onto a new drive" {
     var daemon = serviceFor(place, "")
     var health = NewNoHealth()
     const code = textOf(daemon.Create(&keys, place.drive, "482915"))
-    MakeAll(place.drive + "/Data/Docs", 493) else reason {
+    gofiles.MakeAll(place.drive + "/Data/Docs", 493) else reason {
         panic(reason)
     }
     writeMode(place.drive + "/Data/Docs/plan.txt", bytesOf("the plan"), 384)
@@ -26,7 +27,7 @@ test "a Key is backed up and restored onto a new drive" {
     }
     expect(written.Size > 0)
     const fresh = place.media + "/NEW"
-    MakeAll(fresh, 493) else reason {
+    gofiles.MakeAll(fresh, 493) else reason {
         panic(reason)
     }
     const wrongInput = linux.OpenToRead(file) else error {

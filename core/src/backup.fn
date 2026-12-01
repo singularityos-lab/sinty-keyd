@@ -1,13 +1,14 @@
 package sinty.key
 
-import recoverycode
 import crypto
+import gofiles
 import gojson
 import linux
-import std.bytes
-import std.text
+import recoverycode
 import tar
 import texts
+import std.bytes
+import std.text
 
 fn backupMagic() String {
     "SINTYKEYBACKUP1\n"
@@ -141,10 +142,10 @@ struct sealer {
         }
         const length = bigEndian(byteCount(sealed), 4)
         const head = withByte(length, flag)
-        writeAll(self.descriptor, "backup", head) else reason {
+        gofiles.WriteAll(self.descriptor, "backup", head) else reason {
             return .Err(reason)
         }
-        writeAll(self.descriptor, "backup", sealed)
+        gofiles.WriteAll(self.descriptor, "backup", sealed)
     }
 
     fn put(&self, data bytes.Bytes) Result<void, String> {
@@ -222,7 +223,7 @@ struct archiver {
 
     fn entry(&self, name String) Result<void, String> {
         const facts = self.root.Status(name) else error {
-            return .Err(PathFailure("lstat", self.full(name), error))
+            return .Err(gofiles.PathFailure("lstat", self.full(name), error))
         }
         var header = tar.Empty()
         header.Name = text.Copy(name)
@@ -231,7 +232,7 @@ struct archiver {
         header.ModifiedNanoseconds = facts.ModifiedNanoseconds
         if facts.IsLink() {
             const target = self.root.ReadLink(name) else error {
-                return .Err(PathFailure("readlink", self.full(name), error))
+                return .Err(gofiles.PathFailure("readlink", self.full(name), error))
             }
             header.Kind = tar.SymbolicLinkKind()
             header.Linkname = target
@@ -265,7 +266,7 @@ struct archiver {
 
     fn content(&self, name String) Result<void, String> {
         const descriptor = self.root.Open(name, linux.ReadOnlyFlag(), 0) else error {
-            return .Err(PathFailure("open", self.full(name), error))
+            return .Err(gofiles.PathFailure("open", self.full(name), error))
         }
         const result = self.copyFrom(descriptor, name)
         linux.CloseDescriptor(descriptor)
@@ -275,7 +276,7 @@ struct archiver {
     fn copyFrom(&self, descriptor i32, name String) Result<void, String> {
         while true {
             const part = linux.ReadSome(descriptor, 32768) else error {
-                return .Err(PathFailure("read", self.full(name), error))
+                return .Err(gofiles.PathFailure("read", self.full(name), error))
             }
             const length = byteCount(part)
             if length == 0 break
@@ -291,7 +292,7 @@ struct archiver {
 
     fn directory(&self, name String) Result<void, String> {
         const listed = self.root.List(name) else error {
-            return .Err(PathFailure("open", self.full(name), error))
+            return .Err(gofiles.PathFailure("open", self.full(name), error))
         }
         const names = texts.Split(listed, 0)
         var index = 0
@@ -346,7 +347,7 @@ fn WriteBackup(
     head.Write(raw) else {
         return .Err("sinty-key: cannot build a buffer")
     }
-    writeAll(descriptor, "backup", finished(&head)) else reason {
+    gofiles.WriteAll(descriptor, "backup", finished(&head)) else reason {
         return .Err(reason)
     }
     const digest = sha256Of(raw)
@@ -363,7 +364,7 @@ fn WriteBackup(
 
 fn archiveInto($out own sealer, directory String) Result<void, String> {
     const facts = linux.LinkStatus(directory) else error {
-        return .Err(PathFailure("lstat", directory, error))
+        return .Err(gofiles.PathFailure("lstat", directory, error))
     }
     var work = own archiver {
         root = linux.Root { Descriptor = 0 - 1 }
@@ -373,7 +374,7 @@ fn archiveInto($out own sealer, directory String) Result<void, String> {
     }
     if (facts.Mode & 61440) == 16384 {
         const root = linux.OpenRoot(directory) else error {
-            return .Err(PathFailure("open", directory, error))
+            return .Err(gofiles.PathFailure("open", directory, error))
         }
         work.root = root
         const walked = work.directory(".")
@@ -397,7 +398,7 @@ fn readExactly(descriptor i32, count u64) Result<own bytes.Bytes, String> {
     var have u64 = 0
     while have < count {
         const part = linux.ReadSome(descriptor, count - have) else error {
-            return .Err(PathFailure("read", "backup", error))
+            return .Err(gofiles.PathFailure("read", "backup", error))
         }
         const length = byteCount(part)
         if length == 0 break
@@ -707,11 +708,11 @@ struct extractor {
 
     fn open(&self) Result<void, BackupError> {
         if self.ready return .Ok
-        MakeAll(self.base, 448) else reason {
+        gofiles.MakeAll(self.base, 448) else reason {
             return .Err(.Failed(reason))
         }
         const root = linux.OpenRoot(self.base) else error {
-            return .Err(.Failed(PathFailure("open", self.base, error)))
+            return .Err(.Failed(gofiles.PathFailure("open", self.base, error)))
         }
         self.root = root
         self.ready = true
@@ -722,7 +723,7 @@ struct extractor {
     fn makeAll(&self, name String, mode u32) Result<void, BackupError> {
         match self.root.MakeAll(name, mode) {
             Ok: .Ok
-            Err(error): .Err(.Failed(PathFailure("mkdir", self.full(name), error)))
+            Err(error): .Err(.Failed(gofiles.PathFailure("mkdir", self.full(name), error)))
         }
     }
 
@@ -742,7 +743,7 @@ struct extractor {
             return .Err(.Failed("bad mode"))
         }
         const descriptor = self.root.Open(name, flags, mode) else error {
-            return .Err(.Failed(PathFailure("open", self.full(name), error)))
+            return .Err(.Failed(gofiles.PathFailure("open", self.full(name), error)))
         }
         const copied = copyEntry(&reader, &stream, descriptor, self.full(name))
         linux.CloseDescriptor(descriptor)
@@ -788,7 +789,7 @@ fn copyEntry(
             return .Err(fromTar(error))
         }
         if byteCount(part) == 0 break
-        writeAll(descriptor, path, part) else reason {
+        gofiles.WriteAll(descriptor, path, part) else reason {
             return .Err(.Failed(reason))
         }
     }

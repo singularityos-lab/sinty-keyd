@@ -1,11 +1,12 @@
 package sinty.key
 
 import crypto
+import gofiles
 import linux
+import texts
 import std.bytes
 import std.format
 import std.text
-import texts
 
 // Names the account a visitor with a badge Key logs in as.
 fn BadgeUser() String {
@@ -68,14 +69,14 @@ fn SetBadgeAllowed(policy String, on bool) Result<void, BadgeError> {
                 match error {
                     NotFound: {}
                     _: {
-                        return .Err(.Failed(PathFailure("remove", policy, error)))
+                        return .Err(.Failed(gofiles.PathFailure("remove", policy, error)))
                     }
                 }
             }
         }
         return .Ok
     }
-    MakeAll(parentOf(policy), 493) else reason {
+    gofiles.MakeAll(parentOf(policy), 493) else reason {
         return .Err(.Failed(reason))
     }
     writeAtomic(policy, bytes.FromText("off\n"), 420) else reason {
@@ -108,7 +109,7 @@ fn contentOf(path String) String {
 
 fn onVerity(sysroot String) bool {
     const block = joinPath(sysroot, "sys/block")
-    const names = SortedNames(block)
+    const names = gofiles.SortedNames(block)
     var index = 0
     while index < names.Len() {
         const name = names.At(index)
@@ -151,7 +152,7 @@ fn writeAtomic(path String, data bytes.Bytes, mode u32) Result<void, String> {
     const flags = linux.WriteOnlyFlag() | linux.CreateFlag() |
         linux.TruncateFlag() | linux.NoFollowFlag()
     const descriptor = linux.OpenFile(temporary, flags, mode) else error {
-        return .Err(PathFailure("open", temporary, error))
+        return .Err(gofiles.PathFailure("open", temporary, error))
     }
     match linux.Status(path) {
         Ok(found): {
@@ -201,7 +202,7 @@ fn finishAtomic(
     path String,
     data bytes.Bytes
 ) Result<void, String> {
-    match writeAll(descriptor, temporary, data) {
+    match gofiles.WriteAll(descriptor, temporary, data) {
         Ok: {}
         Err(reason): {
             linux.CloseDescriptor(descriptor)
@@ -212,7 +213,7 @@ fn finishAtomic(
         Ok: {}
         Err(error): {
             linux.CloseDescriptor(descriptor)
-            return .Err(PathFailure("sync", temporary, error))
+            return .Err(gofiles.PathFailure("sync", temporary, error))
         }
     }
     linux.CloseDescriptor(descriptor)
@@ -229,7 +230,7 @@ fn lockAccounts(etc String) Result<i32, BadgeError> {
     const path = joinPath(etc, ".pwd.lock")
     const flags = linux.WriteOnlyFlag() | linux.CreateFlag()
     const descriptor = linux.OpenFile(path, flags, 384) else error {
-        return .Err(.Failed(PathFailure("open", path, error)))
+        return .Err(.Failed(gofiles.PathFailure("open", path, error)))
     }
     match linux.LockDescriptor(descriptor) {
         Ok: .Ok(descriptor)
@@ -253,7 +254,7 @@ fn readLines(path String) Result<texts.List, BadgeError> {
         if linux.ErrorNumber(error) == 21 {
             operation = "read"
         }
-        return .Err(.Failed(PathFailure(operation, path, error)))
+        return .Err(.Failed(gofiles.PathFailure(operation, path, error)))
     }
     const content = texts.Lossy(data)
     const size = text.ByteLen(content)
@@ -424,7 +425,7 @@ fn NewTicket(path String) Result<String, BadgeError> {
         return .Err(.Failed("crypto/rand: failed to read random data"))
     }
     const ticket = texts.Hex(raw)
-    MakeAll(parentOf(path), 448) else reason {
+    gofiles.MakeAll(parentOf(path), 448) else reason {
         return .Err(.Failed(reason))
     }
     writeAtomic(path, bytes.FromText(ticket + "\n"), 384) else reason {
@@ -464,7 +465,7 @@ fn realUser(path String) String {
 fn ProcessesOf(proc String, user u64) texts.List {
     var out = texts.NewList()
     const want = format.U64(user)
-    const names = SortedNames(proc)
+    const names = gofiles.SortedNames(proc)
     var index = 0
     while index < names.Len() {
         const name = names.At(index)

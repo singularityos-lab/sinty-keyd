@@ -1,15 +1,16 @@
 package sinty.key
 
+import gofiles
 import linux
+import texts
 import std.bytes
 import std.text
-import texts
 
 fn writeMode(path String, content bytes.Bytes, mode u32) void {
-    MakeAll(parentOf(path), 493) else reason {
+    gofiles.MakeAll(parentOf(path), 493) else reason {
         panic(reason)
     }
-    WriteFileMode(path, content, mode) else reason {
+    gofiles.WriteFileMode(path, content, mode) else reason {
         panic(reason)
     }
     linux.ChangeMode(path, mode) else {
@@ -32,10 +33,10 @@ fn bigBinary() own bytes.Bytes {
 
 fn homeTree(name String) String {
     const src = freshRoot(name) + "/src"
-    MakeAll(src + "/Documents/deep", 493) else reason {
+    gofiles.MakeAll(src + "/Documents/deep", 493) else reason {
         panic(reason)
     }
-    MakeAll(src + "/.cache/thumbs", 448) else reason {
+    gofiles.MakeAll(src + "/.cache/thumbs", 448) else reason {
         panic(reason)
     }
     writeMode(src + "/Documents/deep/note.txt", bytes.FromText("hello"), 416)
@@ -53,7 +54,7 @@ fn homeTree(name String) String {
 }
 
 fn emptyPlace(path String) String {
-    MakeAll(path, 448) else reason {
+    gofiles.MakeAll(path, 448) else reason {
         panic(reason)
     }
     text.Copy(path)
@@ -148,7 +149,7 @@ test "a home is copied whole and checked" {
 test "a broken copy resumes and leaves no parts" {
     const src = homeTree("move-resume")
     const dst = emptyPlace(scratch("run-move-resume/dst"))
-    MakeAll(dst + "/Documents/deep", 448) else reason {
+    gofiles.MakeAll(dst + "/Documents/deep", 448) else reason {
         panic(reason)
     }
     writeMode(dst + "/Documents/big.bin", bytes.FromText("half"), 384)

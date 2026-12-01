@@ -1,10 +1,11 @@
 package sinty.key
 
+import gofiles
 import linux
-import std.format
-import std.text
 import texts
 import users
+import std.format
+import std.text
 
 fn rescueWait() u64 {
     300000000
@@ -71,7 +72,7 @@ methods Service {
     }
 
     fn disks(self) texts.List {
-        const names = SortedNames(join(self.config.SysRoot, "sys/class/block"))
+        const names = gofiles.SortedNames(join(self.config.SysRoot, "sys/class/block"))
         var out = texts.NewList()
         var index = 0
         while index < names.Len() {
@@ -183,14 +184,14 @@ methods Service {
         const group = atoiZero(person.Gid)
         if self.rescue.active return .Err(rescueBusy())
         const out = join(person.HomeDir, "Rescued")
-        MakeAll(out, 448) else reason {
+        gofiles.MakeAll(out, 448) else reason {
             return .Err(failed(reason))
         }
         linux.ChangeLinkOwner(out, user, group) else error {
-            return .Err(failed(PathFailure("lchown", out, error)))
+            return .Err(failed(gofiles.PathFailure("lchown", out, error)))
         }
         const root = self.rescueRoot()
-        MakeAll(root, 457) else reason {
+        gofiles.MakeAll(root, 457) else reason {
             return .Err(failed(reason))
         }
         const socket = join(root, "recovery.sock")
@@ -207,7 +208,7 @@ methods Service {
         program.Environment = toolEnvironment()
         program.NewSession = true
         const process = linux.Start(program) else error {
-            return .Err(failed(PathFailure("fork/exec", self.config.Rescue, error)))
+            return .Err(failed(gofiles.PathFailure("fork/exec", self.config.Rescue, error)))
         }
         self.rescue = rescueRun {
             active = true
@@ -280,7 +281,7 @@ methods Service {
                         self.stopRescue()
                         self.rescue.lingering = self.rescue.process
                         self.rescueEnded()
-                        return .Failed(failed(PathFailure("chown", socket, error)))
+                        return .Failed(failed(gofiles.PathFailure("chown", socket, error)))
                     }
                 }
                 self.rescue.ready = true

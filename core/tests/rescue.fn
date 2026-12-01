@@ -1,10 +1,11 @@
 package sinty.key
 
+import gofiles
 import linux
-import std.format
-import std.text
 import texts
 import users
+import std.format
+import std.text
 
 struct rescuing {
     place drives
@@ -25,7 +26,7 @@ fn rescueFor(name String, body String) rescuing {
     diskLink(place.sys, "nvme/nvme1n1", "nvme1n1")
     writeMode(classes + "/nvme1n1/size", bytesOf("1000\n"), 420)
     writeMode(place.info, bytesOf("22 1 8:18 / /var rw - f2fs /dev/sdb2 rw\n"), 420)
-    MakeAll(place.sys + "/proc", 493) else reason {
+    gofiles.MakeAll(place.sys + "/proc", 493) else reason {
         panic(reason)
     }
     writeMode(place.sys + "/proc/cmdline", bytesOf("quiet sing.portable=1\n"), 420)
@@ -33,7 +34,7 @@ fn rescueFor(name String, body String) rescuing {
     const tool = script(base, "sinty-rescue", body)
     expect(pathExists(tool))
     const home = base + "/home"
-    MakeAll(home, 448) else reason {
+    gofiles.MakeAll(home, 448) else reason {
         panic(reason)
     }
     rescuing { place = place home = home }

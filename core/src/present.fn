@@ -1,10 +1,11 @@
 package sinty.key
 
+import gofiles
 import linux
-import std.format
-import std.text
 import texts
 import users
+import std.format
+import std.text
 
 // Names the state of a Key that is not open.
 fn StateLocked() String {
@@ -146,7 +147,7 @@ methods Service {
     // unmounts it again.
     fn peek(&self, name String) Result<Key, readFailure> {
         const directory = join(self.config.PeekDir, name)
-        MakeAll(directory, 448) else reason {
+        gofiles.MakeAll(directory, 448) else reason {
             return .Err(.Other(reason))
         }
         const device = join(self.config.SysRoot, "dev/" + name)
@@ -224,7 +225,7 @@ methods Service {
     // Looks at every removable drive for a Key and publishes the list.
     fn Scan(&self) void {
         const classes = join(self.config.SysRoot, "sys/class/block")
-        const listed = ReadNames(classes)
+        const listed = gofiles.ReadNames(classes)
         const entries = match listed {
             Some(found): found
             None: {
@@ -339,7 +340,7 @@ methods Service {
         label String
     ) Result<String, Failure> {
         const base = join(self.config.SysRoot, "run/media/" + username)
-        MakeAll(base, 488) else reason {
+        gofiles.MakeAll(base, 488) else reason {
             return .Err(failed(reason))
         }
         const group = atoiOrZero(person.Gid)
@@ -347,7 +348,7 @@ methods Service {
         // A failure to hand the directory over is dropped.
         discard linux.ChangeOwner(base, 0, group)
         const root = join(base, label)
-        MakeAll(root, 448) else reason {
+        gofiles.MakeAll(root, 448) else reason {
             return .Err(failed(reason))
         }
         const options = "uid=" + format.I64(user) + ",gid=" +

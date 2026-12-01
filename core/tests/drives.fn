@@ -1,9 +1,10 @@
 package sinty.key
 
+import gofiles
 import linux
+import texts
 import std.format
 import std.text
-import texts
 
 struct heard implements DriveProgress {
     devices texts.List
@@ -142,7 +143,7 @@ test "the capacity is checked before erasing" {
     const place = settingFor("capacity")
     var daemon = serviceFor(place, "")
     const block = place.sys + "/sys/class/block/sdz"
-    MakeAll(block, 493) else reason {
+    gofiles.MakeAll(block, 493) else reason {
         panic(reason)
     }
     writeMode(block + "/size", bytesOf("8192\n"), 420)
@@ -183,7 +184,7 @@ test "removable drives are listed and the system's are not" {
     writeMode(classes + "/sdb/size", bytesOf("2048\n"), 420)
     writeMode(classes + "/sdc/size", bytesOf("4096\n"), 420)
     writeMode(classes + "/nvme0n1/size", bytesOf("8192\n"), 420)
-    MakeAll(classes + "/sdb/device", 493) else reason {
+    gofiles.MakeAll(classes + "/sdb/device", 493) else reason {
         panic(reason)
     }
     writeMode(classes + "/sdb/device/vendor", bytesOf("Acme \n"), 420)

@@ -1,13 +1,14 @@
 package sinty.key
 
+import gofiles
 import linux
+import texts
 import std.bytes
 import std.format
 import std.text
-import texts
 
 fn writeWAL(rootfs String, version String) void {
-    MakeAll(rootfs, 493) else reason {
+    gofiles.MakeAll(rootfs, 493) else reason {
         panic(reason)
     }
     const content = "{\"rootfs\":{\"current\":\"" + version + "\"}}"
@@ -16,7 +17,7 @@ fn writeWAL(rootfs String, version String) void {
 
 fn writeAnchor(rootfs String, version String, architecture String) void {
     const directory = rootfs + "/release/" + version
-    MakeAll(directory, 493) else reason {
+    gofiles.MakeAll(directory, 493) else reason {
         panic(reason)
     }
     const manifest = "{\"version\":\"" + version + "\",\"arch\":\"" +
@@ -51,7 +52,7 @@ fn startupFor(name String, keyVersion String, pcVersion String) startup {
     const data = base + "/keydata"
     const esp = base + "/keyesp"
     writeWAL(data + "/boot/rootfs", keyVersion)
-    MakeAll(esp + "/EFI/atom", 493) else reason {
+    gofiles.MakeAll(esp + "/EFI/atom", 493) else reason {
         panic(reason)
     }
     SetStateValue(place.state + "/disks", "sdd1", esp)
@@ -118,7 +119,7 @@ test "a sync brings an older Key up to this computer" {
     expect(mountCount(setup.place) == 0)
     expect(heardPercents.values.Contains("50"))
     expect(heardPercents.values.At(heardPercents.values.Len() - 1) == "100")
-    const left = SortedNames(daemon.config.CacheDir)
+    const left = gofiles.SortedNames(daemon.config.CacheDir)
     var index = 0
     while index < left.Len() {
         expect(!text.StartsWith(left.At(index), "export-"))
@@ -239,7 +240,7 @@ test "a scan leaves the mounts of a running sync and sweeps stale ones" {
     daemon.EndStartup()
     expect(mountCount(setup.place) == 0)
     const data = daemon.config.PeekDir + "/startup/data"
-    MakeAll(data, 448) else reason {
+    gofiles.MakeAll(data, 448) else reason {
         panic(reason)
     }
     SetStateValue(setup.place.state + "/mounts", data, "x")

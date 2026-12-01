@@ -1,11 +1,12 @@
 package sinty.key
 
+import gofiles
 import linux
+import texts
 import std.bytes
 import std.format
 import std.fs
 import std.text
-import texts
 
 // Reads the lines of a state file, or none.
 fn stateLines(path String) texts.List {
@@ -33,7 +34,7 @@ fn writeStateLines(path String, lines texts.List) void {
     }
     // A test double that cannot keep its state fails the test that reads
     // it.
-    discard WriteFileMode(path, bytes.FromText(content), 384)
+    discard gofiles.WriteFileMode(path, bytes.FromText(content), 384)
 }
 
 // Finds the value kept for a key in a state file of tab-separated
@@ -120,10 +121,10 @@ fn NewFakeCrypt(state String) own FakeCrypt {
 }
 
 fn copyFakeTree(from String, to String) Result<void, String> {
-    MakeAll(to, 511) else reason {
+    gofiles.MakeAll(to, 511) else reason {
         return .Err(reason)
     }
-    const names = SortedNames(from)
+    const names = gofiles.SortedNames(from)
     var index = 0
     while index < names.Len() {
         const name = names.At(index)
@@ -131,7 +132,7 @@ fn copyFakeTree(from String, to String) Result<void, String> {
         const source = from + "/" + name
         const target = to + "/" + name
         const found = linux.LinkStatus(source) else error {
-            return .Err(PathFailure("lstat", source, error))
+            return .Err(gofiles.PathFailure("lstat", source, error))
         }
         if found.IsDirectory() {
             copyFakeTree(source, target) else reason {
@@ -141,23 +142,23 @@ fn copyFakeTree(from String, to String) Result<void, String> {
         }
         if found.IsSymbolicLink() {
             const link = linux.ReadLink(source) else error {
-                return .Err(PathFailure("readlink", source, error))
+                return .Err(gofiles.PathFailure("readlink", source, error))
             }
             linux.SymbolicLink(link, target) else error {
-                return .Err(PathFailure("symlink", target, error))
+                return .Err(gofiles.PathFailure("symlink", target, error))
             }
             continue
         }
         const mode u32 = 438 | (found.Mode & 73)
         linux.CopyFile(source, target, mode) else error {
-            return .Err(PathFailure("open", target, error))
+            return .Err(gofiles.PathFailure("open", target, error))
         }
     }
     .Ok
 }
 
 fn emptyDirectory(directory String) Result<void, String> {
-    const names = SortedNames(directory)
+    const names = gofiles.SortedNames(directory)
     var index = 0
     while index < names.Len() {
         const path = directory + "/" + names.At(index)
@@ -212,7 +213,7 @@ struct FakeMounter implements Mounter {
             return .Err(mountError("cannot read " + self.Info, 0))
         }
         const content = texts.Lossy(current) + line
-        WriteFileMode(self.Info, bytes.FromText(content), 420) else reason {
+        gofiles.WriteFileMode(self.Info, bytes.FromText(content), 420) else reason {
             return .Err(mountError(reason, 0))
         }
         .Ok

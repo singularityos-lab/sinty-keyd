@@ -1,10 +1,11 @@
 package sinty.key
 
+import gofiles
 import linux
-import std.format
-import std.text
 import texts
 import users
+import std.format
+import std.text
 
 // Keeps every percentage it hears in a file, one per line.
 struct filedProgress implements DriveProgress {
@@ -25,7 +26,7 @@ fn mover(name String) users.User {
     }
     var person = found
     person.HomeDir = absolute(freshRoot("move-home-" + name))
-    MakeAll(person.HomeDir + "/Pictures", 448) else reason {
+    gofiles.MakeAll(person.HomeDir + "/Pictures", 448) else reason {
         panic(reason)
     }
     writeMode(person.HomeDir + "/Pictures/sea.jpg", bytesOf("waves"), 384)
@@ -77,7 +78,7 @@ test "a home moves onto a Key and back" {
     expect(fileText(keyHome + "/Pictures/sea.jpg") == "waves")
     expect(MoveState(plan.Destination, plan.Name) == VerifiedPhase())
     expect(moveFailed(daemon.FinishMoveOf(person, place.drive, MoveToKey(), true)) == "")
-    expect(SortedNames(person.HomeDir).Len() == 0)
+    expect(gofiles.SortedNames(person.HomeDir).Len() == 0)
     const back = daemon.MovePlanFor(person, place.drive, MoveFromKey()) else problem {
         panic(problem.Text)
     }

@@ -1,9 +1,11 @@
 package sinty.key
 
+import gofiles
 import linux
+import sintytpm
+import texts
 import std.bytes
 import std.text
-import texts
 
 fn absolute(path String) String {
     const found = linux.ResolvePath(path) else {
@@ -25,13 +27,13 @@ fn settingFor(name String) setting {
     const base = absolute(freshRoot("service-" + name))
     const media = base + "/media"
     const drive = media + "/KEY"
-    MakeAll(drive, 493) else reason {
+    gofiles.MakeAll(drive, 493) else reason {
         panic(reason)
     }
-    MakeAll(base + "/state", 448) else reason {
+    gofiles.MakeAll(base + "/state", 448) else reason {
         panic(reason)
     }
-    MakeAll(base + "/sys", 448) else reason {
+    gofiles.MakeAll(base + "/sys", 448) else reason {
         panic(reason)
     }
     setting {
@@ -51,7 +53,7 @@ fn serviceFor(place setting, trust String) own Service {
     config.TrustFile = text.Copy(trust)
     NewService(
         $config,
-        NewFakeTPM("pc-a"),
+        sintytpm.NewFakeTPM("pc-a"),
         true,
         NewFakeCrypt(place.state),
         NewFakeMounter(place.state, ""),

@@ -1,13 +1,14 @@
 package sinty.key
 
-import recoverycode
 import crypto
 import gojson
 import linux
+import recoverycode
+import sintytpm
+import texts
 import std.bytes
 import std.format
 import std.text
-import texts
 
 // Holds the shortest PIN a Key takes.
 fn MinPIN() u64 {
@@ -221,7 +222,7 @@ methods Key {
 
     // Finds the slot of this computer: -1 when there is none or no TPM,
     // Copy when the Key is older than the TPM's counter says.
-    fn slot(self, &tpm TPM) Result<i32, KeyError> {
+    fn slot(self, &tpm sintytpm.TPM) Result<i32, KeyError> {
         const pc = match tpm.Fingerprint() {
             Ok(found): found
             Err(error): {
@@ -240,7 +241,7 @@ methods Key {
     }
 
     // Reports whether the Key is an older copy for this computer.
-    fn IsCopy(self, &tpm TPM) bool {
+    fn IsCopy(self, &tpm sintytpm.TPM) bool {
         match self.slot(&tpm) {
             Ok(index): false
             Err(error): match error {
@@ -250,7 +251,7 @@ methods Key {
         }
     }
 
-    fn advance(&self, &tpm TPM, index i32, master bytes.Bytes) Result<void, KeyError> {
+    fn advance(&self, &tpm sintytpm.TPM, index i32, master bytes.Bytes) Result<void, KeyError> {
         const counter = tpm.Counter(self.Header.Slots.CounterAt(index)) else error {
             return .Err(.TPM(error))
         }
@@ -275,7 +276,7 @@ methods Key {
 
     fn reseal(
         &self,
-        &tpm TPM,
+        &tpm sintytpm.TPM,
         index i32,
         master bytes.Bytes,
         pin String
@@ -323,7 +324,7 @@ methods Key {
     // remembers the Key, with the PIN alone otherwise.
     fn Unlock(
         &self,
-        &tpm TPM,
+        &tpm sintytpm.TPM,
         &keys SecurityKeys,
         pin String
     ) Result<Unlocked, KeyError> {
@@ -376,7 +377,7 @@ methods Key {
     // PIN.
     fn Remember(
         &self,
-        &tpm TPM,
+        &tpm sintytpm.TPM,
         &keys SecurityKeys,
         pin String,
         name String,
@@ -417,7 +418,7 @@ methods Key {
     // Makes the Key forget a computer.
     fn Forget(
         &self,
-        &tpm TPM,
+        &tpm sintytpm.TPM,
         &keys SecurityKeys,
         pin String,
         pc String
@@ -448,7 +449,7 @@ methods Key {
         .Ok
     }
 
-    fn setPIN(&self, &tpm TPM, master bytes.Bytes, pin String) Result<void, KeyError> {
+    fn setPIN(&self, &tpm sintytpm.TPM, master bytes.Bytes, pin String) Result<void, KeyError> {
         if text.ByteLen(pin) < MinPIN() return .Err(.ShortPIN)
         const factor = self.factorOf(master) else error {
             return .Err(error)
@@ -476,7 +477,7 @@ methods Key {
     // Changes the PIN.
     fn ChangePIN(
         &self,
-        &tpm TPM,
+        &tpm sintytpm.TPM,
         &keys SecurityKeys,
         old String,
         pin String
@@ -507,7 +508,7 @@ methods Key {
     }
 
     // Sets a new PIN with the recovery code.
-    fn Recover(&self, &tpm TPM, code String, pin String) Result<void, KeyError> {
+    fn Recover(&self, &tpm sintytpm.TPM, code String, pin String) Result<void, KeyError> {
         if text.ByteLen(pin) < MinPIN() return .Err(.ShortPIN)
         const master = self.recoveryMaster(code) else error {
             return .Err(error)
@@ -515,7 +516,7 @@ methods Key {
         self.setPIN(&tpm, master, pin)
     }
 
-    fn dropOtherSlots(&self, &tpm TPM) void {
+    fn dropOtherSlots(&self, &tpm sintytpm.TPM) void {
         var here = ""
         match tpm.Fingerprint() {
             Ok(found): {
@@ -533,7 +534,7 @@ methods Key {
         }
     }
 
-    fn dropFactors(&self, &tpm TPM) void {
+    fn dropFactors(&self, &tpm sintytpm.TPM) void {
         self.Header.Factors = noFactors()
         self.Header.FactorSalt = "-"
         self.Header.FactorKey = "-"
@@ -545,7 +546,7 @@ methods Key {
     // The first one makes the Key need a security key from then on.
     fn AddFactor(
         &self,
-        &tpm TPM,
+        &tpm sintytpm.TPM,
         &keys SecurityKeys,
         pin String,
         name String,
@@ -619,7 +620,7 @@ methods Key {
     // Removes a security key; removing the last makes the PIN enough again.
     fn RemoveFactor(
         &self,
-        &tpm TPM,
+        &tpm sintytpm.TPM,
         &keys SecurityKeys,
         pin String,
         id bytes.Bytes
@@ -638,7 +639,7 @@ methods Key {
     // Sets a new PIN with the recovery code and drops every security key.
     fn RecoverWithoutFactors(
         &self,
-        &tpm TPM,
+        &tpm sintytpm.TPM,
         code String,
         pin String
     ) Result<void, KeyError> {

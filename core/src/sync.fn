@@ -1,11 +1,12 @@
 package sinty.key
 
+import gofiles
 import gojson
 import linux
+import texts
 import std.bytes
 import std.fs
 import std.text
-import texts
 
 // Names the direction of a sync that finds nothing to do.
 fn SyncNone() String {
@@ -70,7 +71,7 @@ fn walType() String {
 // original's walVersion.
 fn WalVersion(path String) Result<String, String> {
     const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
-        return .Err(PathFailure("open", path, error))
+        return .Err(gofiles.PathFailure("open", path, error))
     }
     const made = gojson.NewDecoder(data) else reason {
         return .Err(reason)
@@ -128,7 +129,7 @@ fn VersionNumber(version String) Result<i64, String> {
     }
     if start == size return .Err("no number")
     const digits = texts.Slice(version, start, size)
-    const number = ParseUnsigned(digits, 10, 63) else {
+    const number = texts.ParseUnsigned(digits, 10, 63) else {
         return .Err("no number")
     }
     const signed = i64.From(number) else {
@@ -293,10 +294,10 @@ methods Service {
         const base = self.startupPlace()
         const data = join(base, "data")
         const esp = join(base, "esp")
-        MakeAll(data, 448) else reason {
+        gofiles.MakeAll(data, 448) else reason {
             return .Err(failed(reason))
         }
-        MakeAll(esp, 448) else reason {
+        gofiles.MakeAll(esp, 448) else reason {
             return .Err(failed(reason))
         }
         self.unmountStartup()
@@ -392,7 +393,7 @@ methods Service {
             return .Err(failed("reading random bytes failed"))
         }
         const directory = join(self.config.CacheDir, "export-" + texts.Hex(raw))
-        MakeAll(self.config.CacheDir, 448) else reason {
+        gofiles.MakeAll(self.config.CacheDir, 448) else reason {
             return .Err(failed(reason))
         }
         .Ok(directory)

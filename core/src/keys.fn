@@ -1,12 +1,14 @@
 package sinty.key
 
 import busservice
+import gofiles
+import sintytpm
+import texts
 import std.bytes
 import std.text
-import texts
 
 fn directoryEmpty(directory String) bool {
-    SortedNames(directory).Len() == 0
+    gofiles.SortedNames(directory).Len() == 0
 }
 
 methods Service {
@@ -55,7 +57,7 @@ methods Service {
     ) Result<void, Failure> {
         const raw = DataKey(master)
         const data = join(root, DataDir())
-        MakeAll(data, 448) else reason {
+        gofiles.MakeAll(data, 448) else reason {
             return .Err(failed(reason))
         }
         const id = self.crypt.AddKey(data, raw) else reason {
@@ -85,7 +87,7 @@ methods Service {
             return .Err(KeyFailure(error))
         }
         var created = made
-        var none = NewNoTPM()
+        var none = sintytpm.NewNoTPM()
         const opened = created.Key.Unlock(&none, &keys, pin) else error {
             return .Err(KeyFailure(error))
         }

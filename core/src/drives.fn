@@ -1,12 +1,13 @@
 package sinty.key
 
 import busservice
+import gofiles
 import linux
+import texts
+import users
 import std.format
 import std.fs
 import std.text
-import texts
-import users
 
 // Names the file system label of a drive made into a Key.
 fn KeyLabel() String {
@@ -149,7 +150,7 @@ fn noDrives() DriveList {
 }
 
 fn numberOrZero(value String) u64 {
-    const number = ParseUnsigned(value, 10, 64) else {
+    const number = texts.ParseUnsigned(value, 10, 64) else {
         return 0
     }
     number
@@ -319,7 +320,7 @@ fn reportLine(
     }
     if !text.StartsWith(line, "progress ") return seen
     const value = texts.TrimSpace(texts.Slice(line, 9, text.ByteLen(line)))
-    const percent = ParseUnsigned(value, 10, 32) else {
+    const percent = texts.ParseUnsigned(value, 10, 32) else {
         return seen
     }
     if percent > 100 return seen
@@ -392,7 +393,7 @@ methods Service {
     }
 
     fn partitions(self, disk String) texts.List {
-        const names = SortedNames(self.blockDir(disk))
+        const names = gofiles.SortedNames(self.blockDir(disk))
         var out = texts.NewList()
         var index = 0
         while index < names.Len() {
@@ -464,7 +465,7 @@ methods Service {
 
     fn drives(self) Result<DriveList, Failure> {
         const classes = join(self.config.SysRoot, "sys/class/block")
-        const listed = ReadNames(classes)
+        const listed = gofiles.ReadNames(classes)
         const names = match listed {
             Some(found): found.Sorted()
             None: {

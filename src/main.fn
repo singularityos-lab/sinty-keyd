@@ -4,6 +4,7 @@ import busservice
 import flags
 import linux
 import sinty.key
+import sintytpm
 import std.env
 import std.io
 import std.text
@@ -67,7 +68,7 @@ fn serviceFrom(set flags.Set, hasTPM bool) own key.Service {
     if hasTPM {
         return key.NewService(
             $config,
-            key.NewHelperTPM(set.Text("state")),
+            sintytpm.NewHelperTPM(set.Text("state")),
             true,
             key.NewKernelCrypt(),
             key.NewSystemMounter(),
@@ -76,7 +77,7 @@ fn serviceFrom(set flags.Set, hasTPM bool) own key.Service {
     }
     key.NewService(
         $config,
-        key.NewNoTPM(),
+        sintytpm.NewNoTPM(),
         false,
         key.NewKernelCrypt(),
         key.NewSystemMounter(),
@@ -88,11 +89,11 @@ fn serviceFrom(set flags.Set, hasTPM bool) own key.Service {
 // not.
 fn probeTPM(set flags.Set) bool {
     if set.On("no-tpm") return false
-    var helper = key.NewHelperTPM(set.Text("state"))
+    var helper = sintytpm.NewHelperTPM(set.Text("state"))
     match helper.Fingerprint() {
         Ok(found): true
         Err(error): {
-            note("no TPM, guest unlock only: " + key.DescribeTPM(error))
+            note("no TPM, guest unlock only: " + sintytpm.DescribeTPM(error))
             false
         }
     }

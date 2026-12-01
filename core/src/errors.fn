@@ -1,6 +1,7 @@
 package sinty.key
 
 import fido2
+import sintytpm
 import std.text
 
 // Tells why something asked of a Key did not happen.
@@ -34,7 +35,7 @@ enum KeyError {
     // A key could not be wrapped or unwrapped.
     Seal(error SealError)
     // The TPM failed.
-    TPM(error TPMError)
+    TPM(error sintytpm.TPMError)
     // A security key failed.
     Device(error fido2.Error)
     // Anything else, in words.
@@ -58,7 +59,7 @@ fn Describe(error KeyError) String {
         NameNeeded: "a security key needs a short name"
         File(problem): DescribeFile(problem)
         Seal(problem): DescribeSeal(problem)
-        TPM(problem): DescribeTPM(problem)
+        TPM(problem): sintytpm.DescribeTPM(problem)
         Device(problem): fido2.Describe(problem)
         Failed(reason): text.Copy(reason)
     }

@@ -1,9 +1,10 @@
 package sinty.key
 
+import gofiles
 import linux
+import texts
 import std.bytes
 import std.text
-import texts
 
 fn octalDigit(code u64) bool {
     code >= 48 && code <= 55
@@ -62,7 +63,7 @@ fn octalValue(path String, from u64) i64 {
 
 fn readMountTable(path String) Result<texts.List, String> {
     const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
-        return .Err(PathFailure("open", path, error))
+        return .Err(gofiles.PathFailure("open", path, error))
     }
     .Ok(texts.Split(texts.Lossy(data), 10))
 }

@@ -1,12 +1,13 @@
 package sinty.key
 
+import gofiles
 import linux
-import std.bytes
 import texts
+import std.bytes
 
 fn opensForReading(directory String) Result<void, String> {
     const descriptor = linux.OpenToRead(directory) else error {
-        return .Err(PathFailure("open", directory, error))
+        return .Err(gofiles.PathFailure("open", directory, error))
     }
     linux.CloseDescriptor(descriptor)
     .Ok

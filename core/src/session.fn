@@ -1,11 +1,12 @@
 package sinty.key
 
 import busservice
+import gofiles
 import linux
-import std.format
-import std.text
 import texts
 import users
+import std.format
+import std.text
 
 // Checks the system and maps homes for badge sessions.
 contract Badges {
@@ -115,16 +116,16 @@ struct badgeHomeOf {
 fn badgeHome(root String) Result<badgeHomeOf, String> {
     const data = join(root, DataDir())
     const owner = linux.Owner(data) else error {
-        return .Err(PathFailure("stat", data, error))
+        return .Err(gofiles.PathFailure("stat", data, error))
     }
     const home = join(data, "Home")
-    MakeAll(home, 448) else reason {
+    gofiles.MakeAll(home, 448) else reason {
         return .Err(reason)
     }
     const user = i64.From(owner.User)
     const group = i64.From(owner.Group)
     linux.ChangeLinkOwner(home, user, group) else error {
-        return .Err(PathFailure("lchown", home, error))
+        return .Err(gofiles.PathFailure("lchown", home, error))
     }
     .Ok(badgeHomeOf { home = home user = owner.User group = owner.Group })
 }
@@ -257,7 +258,7 @@ methods Service {
             return .Err(failed(DescribeBadge(error)))
         }
         const target = self.badgeTarget()
-        MakeAll(target, 448) else reason {
+        gofiles.MakeAll(target, 448) else reason {
             return .Err(failed(reason))
         }
         const uid = badgeUID()
@@ -280,7 +281,7 @@ methods Service {
 
     fn mountBadge(&self, device String) Result<String, String> {
         const root = self.badgeRoot()
-        MakeAll(root, 448) else reason {
+        gofiles.MakeAll(root, 448) else reason {
             return .Err(reason)
         }
         const node = join(self.config.SysRoot, "dev/" + baseName(device))

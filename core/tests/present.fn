@@ -1,8 +1,10 @@
 package sinty.key
 
+import gofiles
 import linux
-import std.text
+import sintytpm
 import texts
+import std.text
 
 fn block(sys String, name String, parent String, number String, removable bool) void {
     var disk = sys + "/sys/devices/pci0000:00/usb1/" + parent
@@ -11,18 +13,18 @@ fn block(sys String, name String, parent String, number String, removable bool) 
         disk = sys + "/sys/devices/pci0000:00/nvme/" + parent
         flag = "0\n"
     }
-    MakeAll(disk, 493) else reason {
+    gofiles.MakeAll(disk, 493) else reason {
         panic(reason)
     }
     writeMode(disk + "/removable", bytesOf(flag), 420)
     const part = disk + "/" + name
-    MakeAll(part, 493) else reason {
+    gofiles.MakeAll(part, 493) else reason {
         panic(reason)
     }
     writeMode(part + "/partition", bytesOf("1\n"), 420)
     writeMode(part + "/dev", bytesOf(number + "\n"), 420)
     const classes = sys + "/sys/class/block"
-    MakeAll(classes, 493) else reason {
+    gofiles.MakeAll(classes, 493) else reason {
         panic(reason)
     }
     must(linux.SymbolicLink(part, classes + "/" + name), "symlink")
@@ -44,13 +46,13 @@ fn drivesFor(name String) drives {
     const state = base + "/state"
     const keyDisk = base + "/keydisk"
     const plain = base + "/plain"
-    MakeAll(state, 448) else reason {
+    gofiles.MakeAll(state, 448) else reason {
         panic(reason)
     }
-    MakeAll(plain, 448) else reason {
+    gofiles.MakeAll(plain, 448) else reason {
         panic(reason)
     }
-    MakeAll(keyDisk, 448) else reason {
+    gofiles.MakeAll(keyDisk, 448) else reason {
         panic(reason)
     }
     match CreateFor(keyDisk, "482915", "alex") {
@@ -81,7 +83,7 @@ fn scannerFor(place drives) own Service {
     config.BadgeGrace = 50
     NewService(
         $config,
-        NewFakeTPM("pc-a"),
+        sintytpm.NewFakeTPM("pc-a"),
         true,
         NewFakeCrypt(place.state),
         NewFakeMounter(place.state, place.info),
@@ -113,7 +115,7 @@ test "an older copy of a Key is reported as one" {
     const data = linux.ReadRange(KeyPath(place.keyDisk), 0, linux.MaxRange()) else {
         panic("read")
     }
-    MakeAll(old + "/.sinty-key", 448) else reason {
+    gofiles.MakeAll(old + "/.sinty-key", 448) else reason {
         panic(reason)
     }
     writeMode(KeyPath(old), data, 384)
@@ -132,7 +134,7 @@ test "a stale look at a drive is swept" {
     const place = drivesFor("stale")
     var daemon = scannerFor(place)
     const stale = place.sys + "/run/sinty-keyd/peek/sdc1"
-    MakeAll(stale, 448) else reason {
+    gofiles.MakeAll(stale, 448) else reason {
         panic(reason)
     }
     SetStateValue(place.state + "/mounts", stale, "x")
@@ -149,7 +151,7 @@ test "a Key mounted elsewhere that cannot be read is still present" {
     const place = drivesFor("unreadable")
     var daemon = scannerFor(place)
     const root = place.sys + "/run/media/alex/SINTYKEY"
-    MakeAll(root + "/.sinty-key/key.json", 493) else reason {
+    gofiles.MakeAll(root + "/.sinty-key/key.json", 493) else reason {
         panic(reason)
     }
     const table = fileText(place.info)

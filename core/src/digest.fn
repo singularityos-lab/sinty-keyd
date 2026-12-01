@@ -1,0 +1,45 @@
+package sinty.key
+
+import std.bytes
+import texts
+
+fn sha256Of(data bytes.Bytes) own bytes.Bytes {
+    var hash = bytes.NewSha256()
+    match hash.WriteBytes(data) {
+        Ok: {}
+        // A hash of bytes in memory does not fail.
+        Err(problem): {}
+    }
+    const sum = hash.Finish() else {
+        return bytes.FromText("")
+    }
+    sum
+}
+
+fn joinedBytes(left bytes.Bytes, right bytes.Bytes) own bytes.Bytes {
+    const made = texts.FromHex(texts.Hex(left) + texts.Hex(right)) else {
+        return bytes.FromText("")
+    }
+    made
+}
+
+fn xorWith(data bytes.Bytes, mask bytes.Bytes) own bytes.Bytes {
+    const size = byteCount(data)
+    const width = byteCount(mask)
+    var hex = ""
+    var index u64 = 0
+    while index < size {
+        const value = data.At(index) else {
+            break
+        }
+        const pad = mask.At(index % width) else {
+            break
+        }
+        hex += hexByte(value ^ pad)
+        index += 1
+    }
+    const made = texts.FromHex(hex) else {
+        return bytes.FromText("")
+    }
+    made
+}

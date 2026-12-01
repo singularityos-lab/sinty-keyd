@@ -1,12 +1,13 @@
 package sinty.key
 
+import gofiles
 import std.bytes
 
 fn putFile(path String, content String) void {
-    MakeAll(parentOf(path), 493) else reason {
+    gofiles.MakeAll(parentOf(path), 493) else reason {
         panic(reason)
     }
-    WriteFileMode(path, bytes.FromText(content), 420) else reason {
+    gofiles.WriteFileMode(path, bytes.FromText(content), 420) else reason {
         panic(reason)
     }
 }

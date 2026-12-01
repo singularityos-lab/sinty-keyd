@@ -1,8 +1,10 @@
 package sinty.key
 
 import crypto
+import gofiles
 import linux
 import sinty.identity
+import sintytpm
 import std.bytes
 import std.format
 import std.text
@@ -28,7 +30,7 @@ struct IdentityPoint {
 fn readFile(directory String, name String) Result<own bytes.Bytes, String> {
     const path = join(directory, name)
     const data = linux.ReadRange(path, 0, linux.MaxRange()) else error {
-        return .Err(PathFailure("open", path, error))
+        return .Err(gofiles.PathFailure("open", path, error))
     }
     .Ok(data)
 }
@@ -45,12 +47,12 @@ fn readable(directory String, name String) bool {
 fn removeAll(path String) Result<void, String> {
     const root = linux.OpenRoot(directoryOf(path)) else error {
         if linux.ErrorNumber(error) == 2 return .Ok
-        return .Err(PathFailure("open", directoryOf(path), error))
+        return .Err(gofiles.PathFailure("open", directoryOf(path), error))
     }
     const removed = root.RemoveAll(baseName(path))
     root.Close()
     removed else error {
-        return .Err(PathFailure("unlinkat", path, error))
+        return .Err(gofiles.PathFailure("unlinkat", path, error))
     }
     .Ok
 }
@@ -59,14 +61,14 @@ fn startIdentity(directory String) Result<String, String> {
     const temporary = directory + ".new"
     // Nothing may be left from an earlier attempt.
     discard removeAll(temporary)
-    MakeAll(temporary, 448) else reason {
+    gofiles.MakeAll(temporary, 448) else reason {
         return .Err(reason)
     }
     .Ok(temporary)
 }
 
 fn putIdentity(temporary String, name String, data bytes.Bytes) Result<void, String> {
-    WriteFileMode(join(temporary, name), data, 384) else reason {
+    gofiles.WriteFileMode(join(temporary, name), data, 384) else reason {
         // The half-made directory goes whether or not that works.
         discard removeAll(temporary)
         return .Err(reason)
@@ -89,7 +91,7 @@ fn zeroed(path String, data bytes.Bytes) void {
         return
     }
     // Wiping is best effort.
-    discard WriteFileMode(path, zeroBytes(size), 384)
+    discard gofiles.WriteFileMode(path, zeroBytes(size), 384)
 }
 
 methods Service {
@@ -119,7 +121,7 @@ methods Service {
     }
 
     fn createIdentity(&self, user i64) Result<void, Failure> {
-        MakeAll(self.config.IdentityDir, 448) else reason {
+        gofiles.MakeAll(self.config.IdentityDir, 448) else reason {
             return .Err(failed(reason))
         }
         const directory = self.identityDir(user)
@@ -147,7 +149,7 @@ methods Service {
             return .Err(failed("reading random bytes failed"))
         }
         const made = self.tpm.NewSigningKey(auth) else error {
-            return .Err(failed(DescribeTPM(error)))
+            return .Err(failed(sintytpm.DescribeTPM(error)))
         }
         const temporary = startIdentity(directory) else reason {
             return .Err(failed(reason))
@@ -194,7 +196,7 @@ methods Service {
         const directory = self.identityDir(caller)
         if readable(directory, "auth") && readable(directory, "pub") &&
             readable(directory, "priv") {
-            if !self.hasTPM return .Err(failed(DescribeTPM(.Unavailable)))
+            if !self.hasTPM return .Err(failed(sintytpm.DescribeTPM(.Unavailable)))
             const auth = readFile(directory, "auth") else reason {
                 return .Err(failed(reason))
             }
@@ -255,8 +257,8 @@ fn IdentityNeedsConfirm(message bytes.Bytes) Result<bool, Failure> {
     .Ok(identity.Acts(message))
 }
 
-fn signFailure(error TPMError) Failure {
-    const words = DescribeTPM(error)
+fn signFailure(error sintytpm.TPMError) Failure {
+    const words = sintytpm.DescribeTPM(error)
     match error {
         LockedOut: failure("LockedOut", words)
         _: failed(words)

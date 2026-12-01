@@ -9,8 +9,10 @@ dependency users ^0.1.0 registry foundation
 dependency busservice ^0.1.16 registry foundation
 dependency crypto ^0.1.0 registry foundation
 dependency fido2 ^0.1.0 registry foundation
+dependency gofiles ^0.1.1 registry foundation
 dependency gojson ^0.1.0 registry foundation
-dependency linux ^0.1.33 registry foundation
+dependency linux ^0.1.36 registry foundation
 dependency recoverycode ^0.1.0 registry foundation
-dependency texts ^0.1.8 registry foundation
+dependency sintytpm ^0.1.0 registry foundation
+dependency texts ^0.1.9 registry foundation
 dependency tar ^0.1.0 registry foundation

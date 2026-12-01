@@ -1,10 +1,11 @@
 package sinty.key
 
+import gofiles
 import gojson
 import linux
+import texts
 import std.bytes
 import std.text
-import texts
 
 // Names the journal a move keeps in the destination.
 fn MoveJournal() String {
@@ -78,12 +79,12 @@ fn skipped(path String) bool {
 }
 
 fn rootFailure(operation String, name String, error linux.Error) MoveError {
-    .Failed(PathFailure(operation, name, error))
+    .Failed(gofiles.PathFailure(operation, name, error))
 }
 
 fn openRootAt(path String) Result<linux.Root, MoveError> {
     const root = linux.OpenRoot(path) else error {
-        return .Err(.Failed(PathFailure("open", path, error)))
+        return .Err(.Failed(gofiles.PathFailure("open", path, error)))
     }
     .Ok(root)
 }
@@ -274,7 +275,7 @@ fn markMove(to linux.Root, source String, phase String) Result<void, MoveError> 
         return .Err(rootFailure("openat", part, error))
     }
     const content = bytes.FromText(journalText(source, phase))
-    match writeAll(descriptor, part, content) {
+    match gofiles.WriteAll(descriptor, part, content) {
         Ok: {}
         Err(reason): {
             linux.CloseDescriptor(descriptor)
@@ -423,7 +424,7 @@ struct copier {
             }
             const length = byteCount(piece)
             if length == 0 break
-            writeAll(output, part, piece) else reason {
+            gofiles.WriteAll(output, part, piece) else reason {
                 return .Err(.Failed(reason))
             }
             copied += wideSize(length)
@@ -723,7 +724,7 @@ fn MoveFinish(destination String) Result<void, MoveError> {
         Ok: .Ok
         Err(error): {
             if linux.ErrorNumber(error) == 2 return .Ok
-            .Err(.Failed(PathFailure("remove", path, error)))
+            .Err(.Failed(gofiles.PathFailure("remove", path, error)))
         }
     }
 }

@@ -1,10 +1,11 @@
 package sinty.key
 
-import recoverycode
+import gofiles
 import linux
+import recoverycode
+import texts
 import std.bytes
 import std.text
-import texts
 
 fn bigContent() String {
     var out = ""
@@ -129,7 +130,7 @@ fn damagedCopy(source String, path String, flip bool) void {
         }
         index += 1
     }
-    WriteFileMode(path, finished(&out), 384) else reason {
+    gofiles.WriteFileMode(path, finished(&out), 384) else reason {
         panic(reason)
     }
 }
