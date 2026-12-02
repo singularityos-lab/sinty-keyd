@@ -481,7 +481,8 @@ fn metaBlob(
     }
 }
 
-// Reads the magic and the metadata at the start of a backup, and gives the metadata and its raw bytes.
+// Reads the magic and the metadata at the start of a backup, and gives the metadata and its raw
+// bytes.
 fn readMeta(descriptor i32) Result<BackupMeta, BackupError> {
     const head = readExactly(descriptor, 20) else reason {
         return .Err(.NotBackup)

@@ -10,7 +10,7 @@ package gofiles 0.1.2 sha256:358662abe731e30ddad0f557f7c1d3b2ce46218be0121935b1e
 package gojson 0.1.0 sha256:cb7c8f5094976b932aa35a3ab81e48391c149270b9352836d8fead03a870dd22 registry foundation
 package linux 0.1.45 sha256:8383083e7491af5eabfc69d6243eb9497f4ae000bc5a5f5b5ecef923b02e3c42 registry foundation
 package sinty.identity 0.1.0 sha256:c9f399902c0e8ed85f169b30abeeec6aaaa7a5ea5fb8a3552fe47129440c2337 registry foundation
-package sinty.key 1.0.0 sha256:31cc705145160690cb9807bd5082f5b7566c50b43e48fad1197eea8b767b806c path core
+package sinty.key 1.0.0 sha256:8edd415b5ebf1352e5fad5420fac3bf65673b36adaa9008ce0c72d3ad57445f6 path ../core
 package sintysystem 0.1.1 sha256:8e3089cc9851c78f1997055a5a16045696f72e65a084a0bb5240ecf96ee6eaa1 registry foundation
 package sysfiles 0.1.4 sha256:42a8ae093b0347f722a16675e0971a493ee6a2648b5ace4b9e16516883fa171a registry foundation
 package tar 0.1.0 sha256:c872ccf30ca9d97bfb3c3e2fddca6be032ced1812220767a8cc76edf8f419ff7 registry foundation

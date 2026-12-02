@@ -10,7 +10,8 @@ fn octalDigit(code u64) bool {
     code >= 48 && code <= 55
 }
 
-// Undoes the octal escapes the kernel writes in mount points. Bytes that do not make UTF-8 become U+FFFD.
+// Undoes the octal escapes the kernel writes in mount points. Bytes that do not make UTF-8 become
+// U+FFFD.
 fn UnescapeMount(path String) String {
     if !text.Contains(path, "\\") return text.Copy(path)
     const size = text.ByteLen(path)
