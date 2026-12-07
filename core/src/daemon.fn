@@ -51,7 +51,7 @@ fn DefaultConfig() Config {
         AttachUsers = texts.NewList()
         BadgePolicy = ""
         BadgeGrace = 120000
-        Updated = "/usr/libexec/updated.real"
+        Updated = "/usr/libexec/updated"
         Rescue = "/usr/libexec/sinty-rescue"
         IdentityDir = "/var/lib/sinty-keyd/identity"
     }

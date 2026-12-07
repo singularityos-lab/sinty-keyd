@@ -689,7 +689,7 @@ methods Service {
         const fetch = Step {
             From = 0
             Span = 50
-            Arguments = "/usr/libexec/updated.real\0fetch-release\0--arch\0" +
+            Arguments = self.config.Updated + "\0fetch-release\0--arch\0" +
                 architecture + "\0--out\0" + directory + "\0"
             Files = true
         }
