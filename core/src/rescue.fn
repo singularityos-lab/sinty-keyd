@@ -202,8 +202,9 @@ methods Service {
         if boot != "" {
             keyESP = "/dev/" + PartName(boot, 1)
         }
-        const arguments = self.config.Rescue + "\0/dev/" + data + "\0/dev/" +
-            PartName(disk, 1) + "\0" + keyESP + "\0" + out + "\0" + socket + "\0"
+        const arguments = self.config.Rescue + "\0--mode\0rescue\0--pc-data\0/dev/" + data +
+            "\0--pc-esp\0/dev/" + PartName(disk, 1) + "\0--key-esp\0" + keyESP +
+            "\0--rescue-dir\0" + out + "\0--socket\0" + socket + "\0"
         var program = linux.NewProgram(self.config.Rescue, arguments)
         program.Environment = toolEnvironment()
         program.NewSession = true

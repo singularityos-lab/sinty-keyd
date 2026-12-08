@@ -97,7 +97,7 @@ test "a rescue starts on the computer's drive and ends when asked" {
     const arguments = absolute(freshRoot("rescue-args")) + "/args"
     const setup = rescueFor(
         "starts",
-        "echo \"$@\" > " + arguments + "\n: > \"$5\"\nexec sleep 30\n"
+        "echo \"$@\" > " + arguments + "\nfor last; do :; done\n: > \"$last\"\nexec sleep 30\n"
     )
     var daemon = rescuerFor(setup)
     const person = rescuer(setup)
@@ -109,8 +109,8 @@ test "a rescue starts on the computer's drive and ends when asked" {
         Ready(found): expect(found == socket)
         _: expect(false)
     }
-    const wanted = "/dev/nvme1n1p2 /dev/nvme1n1p1 /dev/sdb1 " + setup.home +
-        "/Rescued " + socket
+    const wanted = "--mode rescue --pc-data /dev/nvme1n1p2 --pc-esp /dev/nvme1n1p1 " +
+        "--key-esp /dev/sdb1 --rescue-dir " + setup.home + "/Rescued --socket " + socket
     expect(texts.TrimSpace(fileText(arguments)) == wanted)
     const folder = linux.Status(setup.home + "/Rescued") else error {
         panic("no rescue folder")

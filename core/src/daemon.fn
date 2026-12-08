@@ -52,7 +52,7 @@ fn DefaultConfig() Config {
         BadgePolicy = ""
         BadgeGrace = 120000
         Updated = "/usr/libexec/updated"
-        Rescue = "/usr/libexec/sinty-rescue"
+        Rescue = "/usr/bin/atom-recovery"
         IdentityDir = "/var/lib/sinty-keyd/identity"
     }
 }
