@@ -63,7 +63,9 @@ struct moveReport implements Progress {
             }
             percent = share
         }
-        self.target.Report(self.device, self.from + self.span * percent / 100)
+        const device = text.Copy(self.device)
+        const reached = self.from + self.span * percent / 100
+        self.target.Report(device, reached)
     }
 }
 

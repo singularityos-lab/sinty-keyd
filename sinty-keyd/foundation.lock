@@ -12,7 +12,7 @@ package gvariant 0.1.0 sha256:6de2c087fd8ac6aabe8d37d7dd351dd8505e810bab2d839679
 package linux 0.2.20 sha256:887a0da74bf6ea129168806b16dbd9c2d13f0626cb306fba11c3186c1b7be5ba registry foundation
 package reals 0.1.5 sha256:d3367b4b3f477dd2f021b2acf5dca46ae6a6b8dfa79ae07d300cbed926de5551 registry foundation
 package sinty.identity 0.1.0 sha256:c9f399902c0e8ed85f169b30abeeec6aaaa7a5ea5fb8a3552fe47129440c2337 registry foundation
-package sinty.key 1.0.0 sha256:43aee8f16ba84447c8a9c67768eb56d065f8583221033a8aac245f8dd4c7eaac path ../core
+package sinty.key 1.0.0 sha256:d440f025cd5a8a6a9044b92ea7589153cb5efacb0209dcfb3eef61c9e6bd1b52 path ../core
 package sintysystem 0.2.2 sha256:85b6b1219ff6ce3605eb221c4a13663ed6b9b616ac913e90a7e957c1e6b68ce2 registry foundation
 package sysfiles 0.1.5 sha256:be21c7606b41621a88bd5ba5298d55ed69b616302b321cd05861dfc69a7d67a3 registry foundation
 package tar 0.1.0 sha256:c872ccf30ca9d97bfb3c3e2fddca6be032ced1812220767a8cc76edf8f419ff7 registry foundation

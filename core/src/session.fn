@@ -208,7 +208,8 @@ methods Service {
             return .Err(failure("NotAllowed", refused))
         }
         if !BadgeAllowed(self.config.BadgePolicy) return .Err(badgeOff())
-        self.badges.Verify(self.config.SysRoot) else error {
+        const sysroot = text.Copy(self.config.SysRoot)
+        self.badges.Verify(sysroot) else error {
             return .Err(badgeFailure(error))
         }
         if self.session.active return .Err(badgeBusy())
